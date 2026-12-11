@@ -1,4 +1,12 @@
-# Migration Guide: v1 to v2
+# Migration Guides
+
+## Python 3.10 support removed in v3.0.0
+
+Version 3.0.0 requires Python 3.11 or newer because the minimum Pillow
+version, 13.0.0, requires Python 3.11 or newer. Upgrade Python before
+installing this release. The public Python and CLI APIs are unchanged.
+
+## v1 to v2
 
 Version 2.0.0 moves the tool’s algorithmic core to perceptually uniform
 color science. The command-line surface is unchanged apart from new
