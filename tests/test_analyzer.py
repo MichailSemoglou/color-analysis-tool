@@ -71,6 +71,7 @@ def high_color_image(tmp_path):
 
 # ── analyze_image ────────────────────────────────────────────────────────────
 
+
 class TestAnalyzeImage:
     def test_returns_image_info(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
@@ -163,6 +164,7 @@ class TestAnalyzeImage:
     def test_harmonies_absent_beyond_limit(self, analyzer, tmp_path):
         # Build an image with more than HARMONY_LIMIT unique colors
         from color_analysis_tool.analyzer import HARMONY_LIMIT
+
         size = HARMONY_LIMIT + 10
         img = Image.new("RGB", (size, 1))
         for x in range(size):
@@ -177,6 +179,7 @@ class TestAnalyzeImage:
 
 
 # ── save_analysis (txt) ───────────────────────────────────────────────────────
+
 
 class TestSaveAnalysisTxt:
     def test_creates_txt_file(self, analyzer, red_image, tmp_path):
@@ -203,6 +206,7 @@ class TestSaveAnalysisTxt:
 
 
 # ── save_analysis (json) ─────────────────────────────────────────────────────
+
 
 class TestSaveAnalysisJson:
     def test_creates_json_file(self, analyzer, red_image, tmp_path):
@@ -259,6 +263,7 @@ class TestSaveAnalysisJson:
 
 
 # ── batch_process ─────────────────────────────────────────────────────────────
+
 
 class TestBatchProcess:
     def test_processes_all_images(self, analyzer, tmp_path):
@@ -335,6 +340,7 @@ class TestBatchProcess:
 
 
 # ── save_analysis (css) ───────────────────────────────────────────────────────
+
 
 class TestSaveAnalysisCss:
     def test_creates_three_files(self, analyzer, red_image, tmp_path):
@@ -438,6 +444,7 @@ class TestSaveAnalysisCss:
 
 # ── alpha channel handling ─────────────────────────────────────────────────
 
+
 class TestAlphaChannel:
     def test_dominant_color_ignores_transparent_pixels(self, analyzer, mixed_alpha_image):
         # Regression: transparent pixels outnumber red 60:40 but must not win
@@ -500,12 +507,15 @@ class TestAlphaChannel:
         img = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
         for y in range(4):
             for x in range(8):
-                img.putpixel((x, y), (
-                    (x * 37 + y * 91) % 256,
-                    (x * 53 + y * 17) % 256,
-                    (x * 11 + y * 71) % 256,
-                    0,
-                ))
+                img.putpixel(
+                    (x, y),
+                    (
+                        (x * 37 + y * 91) % 256,
+                        (x * 53 + y * 17) % 256,
+                        (x * 11 + y * 71) % 256,
+                        0,
+                    ),
+                )
         visible = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
         for y in range(4, 8):
             for x in range(8):
@@ -544,6 +554,7 @@ def _make_two_color_image(path, top, bottom, size=10):
 
 # ── sort orders ─────────────────────────────────────────────────────────────
 
+
 class TestSortOrders:
     def test_sort_by_hue_ascending(self, analyzer, tmp_path):
         # Green is encountered first, so most_common() lists it first;
@@ -579,6 +590,7 @@ class TestSortOrders:
 
 # ── image modes and input robustness ────────────────────────────────────────
 
+
 class TestImageModes:
     def test_grayscale_image(self, analyzer, tmp_path):
         img = Image.new("L", (10, 10), color=200)
@@ -610,6 +622,7 @@ class TestImageModes:
 
 # ── save_analysis edge cases ─────────────────────────────────────────────────
 
+
 class TestSaveAnalysisEdgeCases:
     def test_input_base_mismatch_writes_flat(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -626,6 +639,7 @@ class TestSaveAnalysisEdgeCases:
 
 
 # ── filename sanitization in generated files ─────────────────────────────────
+
 
 class TestFilenameSanitization:
     @staticmethod
@@ -672,14 +686,16 @@ class TestFilenameSanitization:
     def test_comment_terminator_and_control_chars_stripped(self):
         # Filenames cannot contain '/', so */ is defense in depth; control
         # characters are reachable on POSIX filesystems
-        from color_analysis_tool.exporters import _sanitize_display_name
+        from color_analysis_tool.io.exporters import _sanitize_display_name
+
         assert _sanitize_display_name("evil*/inject.png") == "evilinject.png"
         assert _sanitize_display_name("a\x07b\x1b.png") == "ab.png"
         assert _sanitize_display_name("plain.png") == "plain.png"
 
     def test_output_stem_unchanged_for_clean_names(self):
         # Normal filenames keep their familiar output names, no digest
-        from color_analysis_tool.exporters import _safe_output_stem
+        from color_analysis_tool.io.exporters import _safe_output_stem
+
         assert _safe_output_stem("photo.png") == "photo.png"
 
     def test_output_stem_collision_resistant(self, analyzer, tmp_path):
@@ -724,7 +740,8 @@ class TestFilenameSanitization:
         # Regression: POSIX filenames may carry non-UTF-8 bytes, surfaced as
         # surrogate escapes; os.fsencode round-trips them where strict UTF-8
         # encoding would raise UnicodeEncodeError and abort the batch
-        from color_analysis_tool.exporters import _safe_output_stem
+        from color_analysis_tool.io.exporters import _safe_output_stem
+
         name = os.fsdecode(b"bad-\xff.png")
         stem = _safe_output_stem(name)
         assert stem == _safe_output_stem(name)  # deterministic
@@ -733,10 +750,12 @@ class TestFilenameSanitization:
 
 # ── safety guard ──────────────────────────────────────────────────────────────
 
+
 class TestDecompressionBombGuard:
     def test_max_image_pixels_is_set(self):
         # Importing the analyzer module must configure the Pillow limit
         import color_analysis_tool.analyzer  # noqa: F401
+
         assert Image.MAX_IMAGE_PIXELS == 178_956_970
 
     def test_oversized_image_returns_none(self, analyzer, red_image, monkeypatch):
@@ -748,6 +767,7 @@ class TestDecompressionBombGuard:
 
 
 # ── automatic palette sizing (max_colors="auto") ─────────────────────────────
+
 
 class TestAutoPalette:
     def test_auto_bounds_high_color_image(self, analyzer, high_color_image):
@@ -795,6 +815,7 @@ class TestAutoPalette:
 
 # ── exporter output cap ──────────────────────────────────────────────────────
 
+
 def _multi_color_info(n, filename="multi.png"):
     """Build a synthetic ImageInfo with n distinct colors."""
     # Encode the index across all three channels so every component
@@ -823,28 +844,28 @@ def _multi_color_info(n, filename="multi.png"):
 
 class TestOutputTruncation:
     def test_txt_note_and_cap(self, analyzer, tmp_path, monkeypatch):
-        monkeypatch.setattr("color_analysis_tool.exporters.MAX_OUTPUT_COLORS", 2)
+        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
         analyzer.save_analysis(tmp_path, _multi_color_info(5))
         content = (tmp_path / "multi.png_analysis.txt").read_text()
         assert "truncated to the first 2 of 5 colors" in content
         assert content.count("Color #") == 2
 
     def test_json_truncated_from_key(self, analyzer, tmp_path, monkeypatch):
-        monkeypatch.setattr("color_analysis_tool.exporters.MAX_OUTPUT_COLORS", 2)
+        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
         analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="json")
         data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
         assert data["truncated_from"] == 5
         assert len(data["colors"]) == 2
 
     def test_json_no_key_when_under_cap(self, analyzer, tmp_path, monkeypatch):
-        monkeypatch.setattr("color_analysis_tool.exporters.MAX_OUTPUT_COLORS", 10)
+        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 10)
         analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="json")
         data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
         assert "truncated_from" not in data
         assert len(data["colors"]) == 5
 
     def test_css_notes_and_cap(self, analyzer, tmp_path, monkeypatch):
-        monkeypatch.setattr("color_analysis_tool.exporters.MAX_OUTPUT_COLORS", 2)
+        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
         analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="css")
         css = (tmp_path / "multi.png_tokens.css").read_text()
         theme = (tmp_path / "multi.png_tailwind.css").read_text()
@@ -864,6 +885,7 @@ class TestOutputTruncation:
 
 
 # ── palette extractors (v2) ────────────────────────────────────────────────────
+
 
 class TestExtractors:
     def test_default_extractor_is_perceptual(self, analyzer, red_image):
@@ -962,6 +984,7 @@ class TestExtractors:
 
 # ── v2 output labels ───────────────────────────────────────────────────────────
 
+
 class TestOutputLabels:
     def test_txt_uses_weight_label(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -1011,6 +1034,7 @@ class TestOutputLabels:
 
 
 # ── contrast data flow through outputs ─────────────────────────────────────────
+
 
 class TestContrastFlowThroughOutputs:
     """The non-dominant color's vs_dominant comparison must reach every format."""
@@ -1073,19 +1097,20 @@ class TestContrastNoneGuard:
 
 # ── error contracts and engine branches ────────────────────────────────────────
 
+
 class TestErrorContracts:
     def test_bad_cmyk_profile_path_raises(self, analyzer, red_image):
         with pytest.raises(OSError, match="cannot open profile"):
             analyzer.analyze_image(red_image, cmyk_profile="/nonexistent/profile.icc")
 
     def test_imagecms_missing_raises_runtime(self, monkeypatch):
-        monkeypatch.setattr("color_analysis_tool.analyzer._HAS_IMAGECMS", False)
+        monkeypatch.setattr("color_analysis_tool.color_spaces.converter._HAS_IMAGECMS", False)
         with pytest.raises(RuntimeError, match="LittleCMS"):
             ColorConverter.rgb_to_cmyk(1, 2, 3)
 
     def test_device_naive_works_without_imagecms(self, monkeypatch):
         # The naive formula must not depend on LittleCMS
-        monkeypatch.setattr("color_analysis_tool.analyzer._HAS_IMAGECMS", False)
+        monkeypatch.setattr("color_analysis_tool.color_spaces.converter._HAS_IMAGECMS", False)
         assert ColorConverter.rgb_to_cmyk(255, 0, 0, method="device_naive") == (0, 100, 100, 0)
 
     def test_legacy_extractor_with_explicit_colors(self, analyzer, high_color_image):
@@ -1097,6 +1122,7 @@ class TestErrorContracts:
 
 
 # ── public-behavior regression locks ───────────────────────────────────────────
+
 
 class TestBehaviorLocks:
     def test_dominant_tie_breaks_deterministically(self, analyzer, tmp_path):
@@ -1168,6 +1194,7 @@ class TestBehaviorLocks:
 
 
 # ── branch coverage gap closures ───────────────────────────────────────────────
+
 
 class TestBranchCoverageGaps:
     """Each test below takes the previously untaken exit of a decision point."""

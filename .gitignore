@@ -49,6 +49,7 @@ coverage.xml
 *.py,cover
 .hypothesis/
 .pytest_cache/
+.ruff_cache/
 cover/
 
 # Translations
@@ -203,10 +204,8 @@ new/
 .DS_Store
 
 ROADMAP.md
-20260821_REVIEW.md
-20260823_REVIEW.md
-20260902_REVIEW.md
 20260902_INNOVATION_REVIEW.md
+20260905_RESEARCH_VERIFICATION_FRAMEWORK.md
 AGENTS.md
 
 kilo.json

@@ -1,0 +1,287 @@
+"""Color conversion utilities and ICC-based CMYK conversion."""
+
+import io
+from functools import lru_cache
+from importlib import resources as importlib_resources
+from pathlib import Path
+from typing import Iterable, List, Optional, Tuple, Union, cast
+
+from PIL import Image
+
+try:
+    from PIL import ImageCms
+
+    _HAS_IMAGECMS = True
+except ImportError:  # pragma: no cover - Pillow wheels always bundle lcms
+    ImageCms = None  # type: ignore[assignment]
+    _HAS_IMAGECMS = False
+
+from . import core as color_spaces
+from .core import RGB
+
+CMYK = Tuple[int, int, int, int]
+
+# Bundled ICC profile for the default sRGB -> CMYK conversion (FOGRA39,
+# ISO Coated v2 by the European Color Initiative); loaded lazily from
+# package data, replaceable via the profile argument of rgb_to_cmyk
+DEFAULT_CMYK_PROFILE = "ISOcoated_v2_eci.icc"
+
+# Display name recorded in outputs for the default CMYK conversion
+DEFAULT_CMYK_PROFILE_NAME = "FOGRA39 (ISO Coated v2)"
+
+
+def _validate_rgb(rgb: Tuple[int, ...], func_name: str) -> None:
+    """Raise ValueError unless rgb holds exactly three channels in 0-255."""
+    if len(rgb) != 3 or not all(
+        isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255 for v in rgb
+    ):
+        raise ValueError(f"{func_name} expects three channel values in 0-255, got {rgb!r}")
+
+
+class ColorConverter:
+    """Utility class for color space conversions.
+
+    Example:
+        >>> ColorConverter.rgb_to_hex((255, 128, 0))
+        '#ff8000'
+        >>> ColorConverter.hex_to_rgb("#f80")
+        (255, 136, 0)
+        >>> ColorConverter.rgb_to_cmyk(255, 0, 0, method="device_naive")
+        (0, 100, 100, 0)
+    """
+
+    @staticmethod
+    def hex_to_rgb(hex_color: str) -> RGB:
+        """Convert hexadecimal color to RGB.
+
+        Accepts six-digit hex strings ('#FF5733' or 'FF5733') and the
+        three-digit CSS shorthand ('#f53' or 'f53'), which is expanded
+        per CSS rules ('f53' is treated as 'ff5533').
+
+        Args:
+            hex_color: Hexadecimal color string, with optional leading '#'
+
+        Returns:
+            RGB tuple of (red, green, blue) values (0-255)
+
+        Raises:
+            ValueError: If the string is not a valid 3- or 6-digit
+                hexadecimal color.
+        """
+        value = hex_color.removeprefix("#")
+        if len(value) == 3:
+            # Expand CSS shorthand, e.g. 'f53' -> 'ff5533'
+            value = "".join(c * 2 for c in value)
+        if len(value) != 6 or any(c not in "0123456789abcdefABCDEF" for c in value):
+            raise ValueError(f"Invalid hex color {hex_color!r}: expected 3 or 6 hexadecimal digits")
+        r, g, b = (int(value[i:i + 2], 16) for i in (0, 2, 4))  # fmt: skip
+        return (r, g, b)
+
+    @staticmethod
+    def rgb_to_hex(rgb: RGB) -> str:
+        """Convert RGB color to hexadecimal.
+
+        Args:
+            rgb: RGB tuple of (red, green, blue) values (0-255)
+
+        Returns:
+            Hexadecimal color string (e.g., '#ff5733')
+
+        Raises:
+            ValueError: If rgb does not hold three channel values in 0-255.
+        """
+        _validate_rgb(rgb, "rgb_to_hex")
+        return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+    @staticmethod
+    def rgb_to_cmyk(
+        r: int,
+        g: int,
+        b: int,
+        method: str = "icc",
+        profile: Optional[Union[str, Path]] = None,
+    ) -> CMYK:
+        """Convert RGB color to CMYK.
+
+        Args:
+            r: Red value (0-255)
+            g: Green value (0-255)
+            b: Blue value (0-255)
+            method: 'icc' (default) converts through ICC profiles using
+                Pillow's LittleCMS binding, from sRGB to the bundled
+                FOGRA39 profile (ISO Coated v2) with perceptual intent,
+                producing print-meaningful values. 'device_naive' applies
+                the classic undercolor-removal formula, which performs no
+                gamut mapping and corresponds to no real press condition.
+            profile: Optional path to a custom CMYK ICC profile used
+                instead of the bundled default when method='icc'
+
+        Returns:
+            CMYK tuple of (cyan, magenta, yellow, black) percentages (0-100)
+
+        Raises:
+            ValueError: If a channel value falls outside 0-255, or method
+                is not 'icc' or 'device_naive'.
+            RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
+            OSError: If a custom profile path cannot be opened.
+        """
+        _validate_rgb((r, g, b), "rgb_to_cmyk")
+        return ColorConverter.rgb_to_cmyk_batch([(r, g, b)], method=method, profile=profile)[0]
+
+    @staticmethod
+    def rgb_to_cmyk_batch(
+        colors: Iterable[RGB],
+        method: str = "icc",
+        profile: Optional[Union[str, Path]] = None,
+    ) -> List[CMYK]:
+        """Convert multiple RGB colors to CMYK in a single pass.
+
+        Batching applies the ICC profile transform once for the whole list
+        instead of once per color, which matters for large palettes (for
+        example max_colors=0 on a high-color image).
+
+        Args:
+            colors: Iterable of RGB tuples (0-255 channels)
+            method: 'icc' (default) or 'device_naive', as in rgb_to_cmyk
+            profile: Optional path to a custom CMYK ICC profile used
+                instead of the bundled default when method='icc'
+
+        Returns:
+            List of CMYK tuples (percentages 0-100), aligned with the
+            input order
+
+        Raises:
+            ValueError: If any color has a channel value outside 0-255,
+                or method is not 'icc' or 'device_naive'.
+            RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
+            OSError: If a custom profile path cannot be opened.
+        """
+        rgbs = list(colors)
+        for rgb in rgbs:
+            _validate_rgb(rgb, "rgb_to_cmyk_batch")
+        if method == "device_naive":
+            return [ColorConverter._rgb_to_cmyk_naive(r, g, b) for r, g, b in rgbs]
+        if method != "icc":
+            raise ValueError(f"method must be 'icc' or 'device_naive', got {method!r}")
+        if not _HAS_IMAGECMS:
+            raise RuntimeError("ICC conversion requires Pillow with LittleCMS (ImageCms) support")
+        if not rgbs:
+            return []
+        transform = ColorConverter._cmyk_transform(str(profile) if profile is not None else None)
+        strip = Image.new("RGB", (len(rgbs), 1))
+        strip.putdata(rgbs)
+        converted = transform.apply(strip)
+        result: List[CMYK] = []
+        for c, m, y, k in cast(Iterable[Tuple[int, int, int, int]], converted.get_flattened_data()):
+            result.append(
+                (
+                    round(c / 255 * 100),
+                    round(m / 255 * 100),
+                    round(y / 255 * 100),
+                    round(k / 255 * 100),
+                )
+            )
+        return result
+
+    @staticmethod
+    @lru_cache(maxsize=4)
+    def _cmyk_transform(profile_path: Optional[str]):
+        """Build (and cache) the sRGB -> CMYK profile transform."""
+        if profile_path is None:
+            data = (
+                importlib_resources.files("color_analysis_tool")
+                .joinpath("profiles")
+                .joinpath(DEFAULT_CMYK_PROFILE)
+                .read_bytes()
+            )
+            cmyk_profile = ImageCms.ImageCmsProfile(io.BytesIO(data))
+        else:
+            cmyk_profile = ImageCms.ImageCmsProfile(profile_path)
+        srgb_profile = ImageCms.createProfile("sRGB")
+        return ImageCms.buildTransformFromOpenProfiles(srgb_profile, cmyk_profile, "RGB", "CMYK")
+
+    @staticmethod
+    def _rgb_to_cmyk_naive(r: int, g: int, b: int) -> CMYK:
+        """Device-naive RGB to CMYK formula (no color management)."""
+        if r == g == b == 0:
+            return (0, 0, 0, 100)
+
+        c = 1 - r / 255
+        m = 1 - g / 255
+        y = 1 - b / 255
+        k = min(c, m, y)
+
+        c = (c - k) / (1 - k)
+        m = (m - k) / (1 - k)
+        y = (y - k) / (1 - k)
+
+        return (
+            round(c * 100),
+            round(m * 100),
+            round(y * 100),
+            round(k * 100),
+        )
+
+    @staticmethod
+    def rgb_to_oklab(rgb: RGB) -> color_spaces.OKLab:
+        """Convert RGB to OKLab (Ottosson 2020).
+
+        Args:
+            rgb: RGB tuple of (red, green, blue) values (0-255)
+
+        Returns:
+            OKLab tuple (L in 0-1, a and b unbounded)
+
+        Raises:
+            ValueError: If rgb does not hold three channel values in 0-255.
+        """
+        _validate_rgb(rgb, "rgb_to_oklab")
+        return color_spaces.rgb_to_oklab(rgb)
+
+    @staticmethod
+    def rgb_to_oklch(rgb: RGB) -> color_spaces.OKLCh:
+        """Convert RGB to OKLCh (cylindrical OKLab).
+
+        Args:
+            rgb: RGB tuple of (red, green, blue) values (0-255)
+
+        Returns:
+            OKLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
+
+        Raises:
+            ValueError: If rgb does not hold three channel values in 0-255.
+        """
+        _validate_rgb(rgb, "rgb_to_oklch")
+        return color_spaces.rgb_to_oklch(rgb)
+
+    @staticmethod
+    def rgb_to_xyz(rgb: RGB) -> color_spaces.XYZ:
+        """Convert RGB to CIE XYZ (D65, Y normalized to 1).
+
+        Args:
+            rgb: RGB tuple of (red, green, blue) values (0-255)
+
+        Returns:
+            XYZ tuple with Y in 0-1
+
+        Raises:
+            ValueError: If rgb does not hold three channel values in 0-255.
+        """
+        _validate_rgb(rgb, "rgb_to_xyz")
+        return color_spaces.rgb_to_xyz(rgb)
+
+    @staticmethod
+    def rgb_to_lab(rgb: RGB) -> color_spaces.LAB:
+        """Convert RGB to CIELAB (D65, CIE 1976).
+
+        Args:
+            rgb: RGB tuple of (red, green, blue) values (0-255)
+
+        Returns:
+            LAB tuple (L in 0-100)
+
+        Raises:
+            ValueError: If rgb does not hold three channel values in 0-255.
+        """
+        _validate_rgb(rgb, "rgb_to_lab")
+        return color_spaces.rgb_to_lab(rgb)

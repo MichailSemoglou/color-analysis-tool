@@ -27,10 +27,7 @@ from typing import Union
 
 from .analyzer import ImageAnalyzer
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -51,26 +48,20 @@ Examples:
   color-analysis image.jpg output/ --extractor legacy   v1 extraction pipeline
 
 For more information, visit: https://github.com/MichailSemoglou/color-analysis-tool
-        """
+        """,
     )
+    parser.add_argument("input", help="Path to input file or directory", type=Path)
+    parser.add_argument("output", help="Path to output directory", type=Path)
     parser.add_argument(
-        "input",
-        help="Path to input file or directory",
-        type=Path
-    )
-    parser.add_argument(
-        "output",
-        help="Path to output directory",
-        type=Path
-    )
-    parser.add_argument(
-        "-s", "--sort",
+        "-s",
+        "--sort",
         choices=["frequency", "hue", "saturation", "brightness"],
         default="frequency",
-        help="Sort colors by specified criterion (default: frequency)"
+        help="Sort colors by specified criterion (default: frequency)",
     )
     parser.add_argument(
-        "-c", "--colors",
+        "-c",
+        "--colors",
         default="auto",
         metavar="N",
         help=(
@@ -78,10 +69,11 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
             "Produces a clean, meaningful palette and speeds up processing. "
             "0 disables palette reduction; 'auto' (default) bounds the "
             "palette automatically"
-        )
+        ),
     )
     parser.add_argument(
-        "-f", "--format",
+        "-f",
+        "--format",
         choices=["txt", "json", "css"],
         default="txt",
         dest="output_format",
@@ -91,7 +83,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
             "{name}_tokens.css (CSS custom properties, HEX and OKLCH), "
             "{name}_tokens.json (W3C Design Token format), and "
             "{name}_tailwind.css (Tailwind CSS v4 @theme)."
-        )
+        ),
     )
     parser.add_argument(
         "--extractor",
@@ -102,7 +94,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
             "'perceptual' clusters colors with deterministic k-means++ in "
             "OKLab and merges near-duplicates (CIEDE2000 2.2); "
             "'legacy' reproduces the v1 exact-counting pipeline"
-        )
+        ),
     )
     parser.add_argument(
         "--harmony-engine",
@@ -113,7 +105,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
             "Harmony engine (default: oklch). 'oklch' rotates hue in OKLCh "
             "with hue-preserving gamut mapping; "
             "'hsv_legacy' reproduces the v1 HSV harmonies"
-        )
+        ),
     )
     parser.add_argument(
         "--cmyk-profile",
@@ -123,28 +115,17 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         help=(
             "Path to a custom CMYK ICC profile for the CMYK values "
             "(default: bundled FOGRA39 profile, ISO Coated v2)"
-        )
+        ),
     )
     parser.add_argument(
         "--cmyk-method",
         choices=["icc", "device_naive"],
         default="icc",
         dest="cmyk_method",
-        help=(
-            "CMYK conversion method (default: icc). "
-            "'device_naive' reproduces the v1 formula"
-        )
+        help=("CMYK conversion method (default: icc). " "'device_naive' reproduces the v1 formula"),
     )
-    parser.add_argument(
-        "-v", "--verbose",
-        help="Enable verbose logging",
-        action="store_true"
-    )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"%(prog)s {_get_version()}"
-    )
+    parser.add_argument("-v", "--verbose", help="Enable verbose logging", action="store_true")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {_get_version()}")
 
     args = parser.parse_args()
 
@@ -216,6 +197,7 @@ def _get_version() -> str:
     """Get the package version."""
     try:
         from . import __version__
+
         return __version__
     except ImportError:
         return "unknown"

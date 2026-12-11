@@ -133,9 +133,7 @@ class TestRgbToCmykIcc:
 
     def test_custom_profile_path_matches_default(self):
         default = ColorConverter.rgb_to_cmyk(18, 52, 86)
-        explicit = ColorConverter.rgb_to_cmyk(
-            18, 52, 86, profile=bundled_profile_path()
-        )
+        explicit = ColorConverter.rgb_to_cmyk(18, 52, 86, profile=bundled_profile_path())
         assert default == explicit
 
     def test_unknown_method_raises(self):
@@ -178,9 +176,7 @@ class TestRgbToCmykBatch:
 
     def test_device_naive_matches_single(self):
         batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, method="device_naive")
-        singles = [
-            ColorConverter.rgb_to_cmyk(*c, method="device_naive") for c in self.SAMPLE
-        ]
+        singles = [ColorConverter.rgb_to_cmyk(*c, method="device_naive") for c in self.SAMPLE]
         assert batch == singles
 
     def test_empty_list(self):
@@ -199,9 +195,7 @@ class TestRgbToCmykBatch:
             ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile="/nonexistent/profile.icc")
 
     def test_custom_profile_path_matches_default(self):
-        batch = ColorConverter.rgb_to_cmyk_batch(
-            self.SAMPLE, profile=bundled_profile_path()
-        )
+        batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=bundled_profile_path())
         assert batch == ColorConverter.rgb_to_cmyk_batch(self.SAMPLE)
 
 

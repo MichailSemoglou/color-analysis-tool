@@ -5,11 +5,11 @@
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/color-analysis-tool?period=total&units=INTERNATIONAL_SYSTEM&left_color=GREY&right_color=BLUE&left_text=downloads)](https://pepy.tech/projects/color-analysis-tool)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17848058.svg)](https://doi.org/10.5281/zenodo.17848058)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OKLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
 
-v2.0.1 · released September 2026 · MIT
+v3.0.0 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -44,7 +44,7 @@ color-analysis-tool is a research instrument for computational color science. Th
 - **Format Support**: Works with PNG, JPG, TIFF, WebP, and PSD files
 - **Progress Tracking**: Visual progress bars for processing status
 - **CLI and API**: Use as a command-line tool or import as a Python library
-- **Tested**: 335 unit tests covering converters, harmonies, clustering, accessibility, analysis, CLI, and all output formats
+- **Tested**: 339 unit tests covering converters, harmonies, clustering, accessibility, analysis, CLI, and all output formats
 
 ## Installation
 
@@ -354,8 +354,8 @@ Color #2:
 
 ## Requirements
 
-- Python 3.10 or higher
-- Pillow >= 12.3.0 (with LittleCMS support for ICC conversion, bundled in the official wheels)
+- Python 3.11 or higher
+- Pillow >= 13.0.0 (with LittleCMS support for ICC conversion, bundled in the official wheels)
 - tqdm >= 4.65.0
 
 ## Contributing
@@ -414,7 +414,7 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {2.0.1},
+  version      = {3.0.0},
   year         = {2026},
   url          = {https://github.com/MichailSemoglou/color-analysis-tool},
   doi          = {10.5281/zenodo.17848058}

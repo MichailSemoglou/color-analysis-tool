@@ -4,7 +4,14 @@ import random
 
 import pytest
 
-from color_analysis_tool.clustering import (
+from color_analysis_tool.color_spaces import (
+    oklab_to_oklch,
+    oklab_to_rgb,
+    oklch_to_oklab,
+    rgb_to_oklab,
+    rgb_to_oklch,
+)
+from color_analysis_tool.extractors.clustering import (
     SAMPLE_CAP,
     Cluster,
     _assign_all,
@@ -14,13 +21,6 @@ from color_analysis_tool.clustering import (
     _merge_near_duplicates,
     _subsample,
     extract_palette,
-)
-from color_analysis_tool.color_spaces import (
-    oklab_to_oklch,
-    oklab_to_rgb,
-    oklch_to_oklab,
-    rgb_to_oklab,
-    rgb_to_oklch,
 )
 
 
@@ -186,7 +186,7 @@ class TestDegenerateClusteringPaths:
         # With the iteration cap forced to 1 and a point that still moves a
         # centroid, the loop exits by exhaustion instead of the convergence
         # break
-        monkeypatch.setattr("color_analysis_tool.clustering.MAX_ITERATIONS", 1)
+        monkeypatch.setattr("color_analysis_tool.extractors.clustering.MAX_ITERATIONS", 1)
         points = [
             rgb_to_oklab((255, 0, 0)),
             rgb_to_oklab((0, 255, 0)),

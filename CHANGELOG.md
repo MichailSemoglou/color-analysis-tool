@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-12
+
+### Changed
+
+- **BREAKING**: Python 3.10 support is removed; the minimum supported Python version is now 3.11, and the Pillow security floor is 13.0.0
+- Reorganized palette extraction, color conversion, harmony, and exporter implementations into the `extractors`, `color_spaces`, `harmonics`, and `io` subpackages; existing import paths and runtime behavior remain unchanged through compatibility shims
+- Raised the Black development requirement to 26.10.1 to exclude releases with known vulnerabilities
+
 ## [2.0.1] - 2026-09-02
 
 ### Fixed
@@ -189,6 +197,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[3.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v1.3.0...v1.4.0
