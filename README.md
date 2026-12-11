@@ -355,7 +355,7 @@ Color #2:
 ## Requirements
 
 - Python 3.11 or higher
-- Pillow >= 12.3.0 (with LittleCMS support for ICC conversion, bundled in the official wheels)
+- Pillow >= 13.0.0 (with LittleCMS support for ICC conversion, bundled in the official wheels)
 - tqdm >= 4.65.0
 
 ## Contributing
