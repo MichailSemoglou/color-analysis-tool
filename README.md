@@ -9,7 +9,7 @@
 
 A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OKLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
 
-v2.0.1 · released September 2026 · MIT
+v2.0.2 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -44,7 +44,7 @@ color-analysis-tool is a research instrument for computational color science. Th
 - **Format Support**: Works with PNG, JPG, TIFF, WebP, and PSD files
 - **Progress Tracking**: Visual progress bars for processing status
 - **CLI and API**: Use as a command-line tool or import as a Python library
-- **Tested**: 335 unit tests covering converters, harmonies, clustering, accessibility, analysis, CLI, and all output formats
+- **Tested**: 339 unit tests covering converters, harmonies, clustering, accessibility, analysis, CLI, and all output formats
 
 ## Installation
 
@@ -414,7 +414,7 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {2.0.1},
+  version      = {2.0.2},
   year         = {2026},
   url          = {https://github.com/MichailSemoglou/color-analysis-tool},
   doi          = {10.5281/zenodo.17848058}

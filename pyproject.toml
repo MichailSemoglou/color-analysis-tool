@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "color-analysis-tool"
-version = "2.0.1"
+version = "2.0.2"
 description = "Deterministic, color-managed color analysis for computational color research"
 readme = "README.md"
 license = "MIT"
