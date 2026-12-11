@@ -1,33 +1,49 @@
-"""Core analyzer module for Color Analysis Tool.
-
-This module provides classes for analyzing colors in images, including:
-- ColorConverter: Color space conversion utilities
-- ColorHarmony: Color harmony calculations
-- ImageAnalyzer: Main image analysis functionality
-"""
+"""Core image analysis pipeline and backward-compatible imports."""
 
 import colorsys
-import io
 import logging
-from collections import Counter
 from dataclasses import dataclass
-from functools import lru_cache
-from importlib import resources as importlib_resources
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple, Union, cast
+from typing import Dict, List, Optional, Tuple, Union
 
 from PIL import Image
 from tqdm import tqdm
 
-try:
-    from PIL import ImageCms
+from . import accessibility, color_spaces
+from .color_spaces.converter import (
+    CMYK,
+    DEFAULT_CMYK_PROFILE,
+    DEFAULT_CMYK_PROFILE_NAME,
+    ColorConverter,
+)
+from .color_spaces.core import RGB
+from .extractors import clustering
+from .extractors.pixels import (
+    _count_visible_rgb,
+    _quantize_preserving_alpha,
+    _unique_visible_exceeds,
+)
+from .harmonics import ColorHarmony
+from .io import exporters
 
-    _HAS_IMAGECMS = True
-except ImportError:  # pragma: no cover - Pillow wheels always bundle lcms
-    ImageCms = None  # type: ignore[assignment]
-    _HAS_IMAGECMS = False
-
-from . import accessibility, clustering, color_spaces, exporters
+__all__ = [
+    "AUTO_PALETTE_SIZE",
+    "AUTO_PALETTE_THRESHOLD",
+    "CMYK",
+    "DEFAULT_CMYK_PROFILE",
+    "DEFAULT_CMYK_PROFILE_NAME",
+    "HARMONY_LIMIT",
+    "RGB",
+    "RGBA",
+    "VALID_CMYK_METHODS",
+    "VALID_EXTRACTORS",
+    "VALID_SORT_OPTIONS",
+    "ColorConverter",
+    "ColorHarmony",
+    "ColorInfo",
+    "ImageAnalyzer",
+    "ImageInfo",
+]
 
 # Guard against decompression bomb attacks. This intentionally retains
 # Pillow's default limit of ~179 MP rather than tightening it: the tool's
@@ -38,9 +54,7 @@ Image.MAX_IMAGE_PIXELS = 178_956_970  # Pillow default, ~179 MP
 
 logger = logging.getLogger(__name__)
 
-RGB = Tuple[int, int, int]
 RGBA = Tuple[int, int, int, int]
-CMYK = Tuple[int, int, int, int]
 
 VALID_SORT_OPTIONS = {"frequency", "hue", "saturation", "brightness"}
 
@@ -61,82 +75,6 @@ HARMONY_LIMIT = 50
 AUTO_PALETTE_THRESHOLD = 256
 AUTO_PALETTE_SIZE = 32
 
-# Bundled ICC profile for the default sRGB -> CMYK conversion (FOGRA39,
-# ISO Coated v2 by the European Color Initiative); loaded lazily from
-# package data, replaceable via the profile argument of rgb_to_cmyk
-DEFAULT_CMYK_PROFILE = "ISOcoated_v2_eci.icc"
-
-# Display name recorded in outputs for the default CMYK conversion
-DEFAULT_CMYK_PROFILE_NAME = "FOGRA39 (ISO Coated v2)"
-
-
-def _validate_rgb(rgb: Tuple[int, ...], func_name: str) -> None:
-    """Raise ValueError unless rgb holds exactly three channels in 0-255."""
-    if (
-        len(rgb) != 3
-        or not all(
-            isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255
-            for v in rgb
-        )
-    ):
-        raise ValueError(
-            f"{func_name} expects three channel values in 0-255, got {rgb!r}"
-        )
-
-
-def _count_visible_rgb(image: Image.Image) -> "Counter[RGB]":
-    """Count pixels by RGB value, dropping fully transparent pixels.
-
-    Alpha only decides whether a pixel is visible, so semi-transparent
-    variants of one color merge into a single count instead of appearing
-    as duplicates with split weights.
-    """
-    # cast: Pillow types get_flattened_data loosely; callers pass RGBA
-    # images. Counter consumes the iterable directly, so no full pixel
-    # list is ever materialized.
-    pixels = cast(Iterable[RGBA], image.get_flattened_data())
-    counts: Counter[RGB] = Counter()
-    for (r, g, b, a), count in Counter(pixels).items():
-        if a > 0:
-            counts[(r, g, b)] += count
-    return counts
-
-
-def _unique_visible_exceeds(image: Image.Image, threshold: int) -> bool:
-    """Return True when an image has more than threshold unique visible colors.
-
-    Bounded probe for the auto-palette decision in the legacy extractor:
-    it stops at threshold + 1 unique colors, so its memory cost does not
-    scale with the number of colors in the image. The perceptual extractor
-    does not use it; clustering needs the full color counts anyway.
-    """
-    seen = set()
-    for r, g, b, a in cast(Iterable[RGBA], image.get_flattened_data()):
-        if a > 0:
-            seen.add((r, g, b))
-            if len(seen) > threshold:
-                return True
-    return False
-
-
-def _quantize_preserving_alpha(image: Image.Image, colors: int) -> Image.Image:
-    """Quantize an RGBA image to at most colors colors, preserving alpha.
-
-    Used only by the legacy extractor; the perceptual extractor clusters
-    the counted colors instead. MEDIANCUT quantizes RGB only, so the alpha
-    channel is reattached afterwards. The RGB payload of fully transparent
-    pixels is flattened to a single color first: invisible pixels then
-    occupy at most one palette slot instead of shifting palette boundaries.
-    """
-    rgba = image.convert("RGBA")
-    rgb_image = rgba.convert("RGB")
-    transparent_mask = rgba.getchannel("A").point(lambda a: 255 if a == 0 else 0)
-    rgb_image.paste((0, 0, 0), mask=transparent_mask)
-    quantized = rgb_image.quantize(colors=colors, method=Image.Quantize.MEDIANCUT)
-    result = quantized.convert("RGB")
-    result.putalpha(rgba.getchannel("A"))
-    return result
-
 
 @dataclass
 class ColorInfo:
@@ -156,6 +94,7 @@ class ColorInfo:
         contrast: WCAG 2.2 and APCA contrast report against white, black,
             and the dominant color
     """
+
     rgb: RGB
     hex: str
     cmyk: CMYK
@@ -178,368 +117,13 @@ class ImageInfo:
         cmyk_profile: Display name of the ICC profile behind the CMYK
             values; defaults to the bundled FOGRA39 profile name
     """
+
     filename: str
     dimensions: Tuple[int, int]
     format: str
     colors: List[ColorInfo]
     dominant_color: Optional[RGB] = None
     cmyk_profile: str = DEFAULT_CMYK_PROFILE_NAME
-
-
-class ColorConverter:
-    """Utility class for color space conversions.
-
-    Example:
-        >>> ColorConverter.rgb_to_hex((255, 128, 0))
-        '#ff8000'
-        >>> ColorConverter.hex_to_rgb("#f80")
-        (255, 136, 0)
-        >>> ColorConverter.rgb_to_cmyk(255, 0, 0, method="device_naive")
-        (0, 100, 100, 0)
-    """
-
-    @staticmethod
-    def hex_to_rgb(hex_color: str) -> RGB:
-        """Convert hexadecimal color to RGB.
-
-        Accepts six-digit hex strings ('#FF5733' or 'FF5733') and the
-        three-digit CSS shorthand ('#f53' or 'f53'), which is expanded
-        per CSS rules ('f53' is treated as 'ff5533').
-
-        Args:
-            hex_color: Hexadecimal color string, with optional leading '#'
-
-        Returns:
-            RGB tuple of (red, green, blue) values (0-255)
-
-        Raises:
-            ValueError: If the string is not a valid 3- or 6-digit
-                hexadecimal color.
-        """
-        value = hex_color.removeprefix('#')
-        if len(value) == 3:
-            # Expand CSS shorthand, e.g. 'f53' -> 'ff5533'
-            value = ''.join(c * 2 for c in value)
-        if len(value) != 6 or any(c not in '0123456789abcdefABCDEF' for c in value):
-            raise ValueError(
-                f"Invalid hex color {hex_color!r}: expected 3 or 6 hexadecimal digits"
-            )
-        r, g, b = (int(value[i:i + 2], 16) for i in (0, 2, 4))
-        return (r, g, b)
-
-    @staticmethod
-    def rgb_to_hex(rgb: RGB) -> str:
-        """Convert RGB color to hexadecimal.
-
-        Args:
-            rgb: RGB tuple of (red, green, blue) values (0-255)
-
-        Returns:
-            Hexadecimal color string (e.g., '#ff5733')
-
-        Raises:
-            ValueError: If rgb does not hold three channel values in 0-255.
-        """
-        _validate_rgb(rgb, "rgb_to_hex")
-        return "#{:02x}{:02x}{:02x}".format(*rgb)
-
-    @staticmethod
-    def rgb_to_cmyk(
-        r: int,
-        g: int,
-        b: int,
-        method: str = "icc",
-        profile: Optional[Union[str, Path]] = None,
-    ) -> CMYK:
-        """Convert RGB color to CMYK.
-
-        Args:
-            r: Red value (0-255)
-            g: Green value (0-255)
-            b: Blue value (0-255)
-            method: 'icc' (default) converts through ICC profiles using
-                Pillow's LittleCMS binding, from sRGB to the bundled
-                FOGRA39 profile (ISO Coated v2) with perceptual intent,
-                producing print-meaningful values. 'device_naive' applies
-                the classic undercolor-removal formula, which performs no
-                gamut mapping and corresponds to no real press condition.
-            profile: Optional path to a custom CMYK ICC profile used
-                instead of the bundled default when method='icc'.
-
-        Returns:
-            CMYK tuple of (cyan, magenta, yellow, black) percentages (0-100)
-
-        Raises:
-            ValueError: If a channel value falls outside 0-255, or method
-                is not 'icc' or 'device_naive'.
-            RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
-            OSError: If a custom profile path cannot be opened.
-        """
-        _validate_rgb((r, g, b), "rgb_to_cmyk")
-        return ColorConverter.rgb_to_cmyk_batch(
-            [(r, g, b)], method=method, profile=profile
-        )[0]
-
-    @staticmethod
-    def rgb_to_cmyk_batch(
-        colors: Iterable[RGB],
-        method: str = "icc",
-        profile: Optional[Union[str, Path]] = None,
-    ) -> List[CMYK]:
-        """Convert multiple RGB colors to CMYK in a single pass.
-
-        Batching applies the ICC profile transform once for the whole list
-        instead of once per color, which matters for large palettes (for
-        example max_colors=0 on a high-color image).
-
-        Args:
-            colors: Iterable of RGB tuples (0-255 channels)
-            method: 'icc' (default) or 'device_naive', as in rgb_to_cmyk
-            profile: Optional path to a custom CMYK ICC profile used
-                instead of the bundled default when method='icc'
-
-        Returns:
-            List of CMYK tuples (percentages 0-100), aligned with the
-            input order
-
-        Raises:
-            ValueError: If any color has a channel value outside 0-255,
-                or method is not 'icc' or 'device_naive'.
-            RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
-            OSError: If a custom profile path cannot be opened.
-        """
-        rgbs = list(colors)
-        for rgb in rgbs:
-            _validate_rgb(rgb, "rgb_to_cmyk_batch")
-        if method == "device_naive":
-            return [
-                ColorConverter._rgb_to_cmyk_naive(r, g, b) for r, g, b in rgbs
-            ]
-        if method != "icc":
-            raise ValueError(
-                f"method must be 'icc' or 'device_naive', got {method!r}"
-            )
-        if not _HAS_IMAGECMS:
-            raise RuntimeError(
-                "ICC conversion requires Pillow with LittleCMS (ImageCms) support"
-            )
-        if not rgbs:
-            return []
-        transform = ColorConverter._cmyk_transform(
-            str(profile) if profile is not None else None
-        )
-        strip = Image.new("RGB", (len(rgbs), 1))
-        strip.putdata(rgbs)
-        converted = transform.apply(strip)
-        result: List[CMYK] = []
-        for c, m, y, k in cast(
-            Iterable[Tuple[int, int, int, int]], converted.get_flattened_data()
-        ):
-            result.append(
-                (
-                    round(c / 255 * 100),
-                    round(m / 255 * 100),
-                    round(y / 255 * 100),
-                    round(k / 255 * 100),
-                )
-            )
-        return result
-
-    @staticmethod
-    @lru_cache(maxsize=4)
-    def _cmyk_transform(profile_path: Optional[str]):
-        """Build (and cache) the sRGB -> CMYK profile transform."""
-        if profile_path is None:
-            data = (
-                importlib_resources.files("color_analysis_tool")
-                .joinpath("profiles")
-                .joinpath(DEFAULT_CMYK_PROFILE)
-                .read_bytes()
-            )
-            cmyk_profile = ImageCms.ImageCmsProfile(io.BytesIO(data))
-        else:
-            cmyk_profile = ImageCms.ImageCmsProfile(profile_path)
-        srgb_profile = ImageCms.createProfile("sRGB")
-        return ImageCms.buildTransformFromOpenProfiles(
-            srgb_profile, cmyk_profile, "RGB", "CMYK"
-        )
-
-    @staticmethod
-    def _rgb_to_cmyk_naive(r: int, g: int, b: int) -> CMYK:
-        """Device-naive RGB to CMYK formula (no color management)."""
-        if r == g == b == 0:
-            return (0, 0, 0, 100)
-
-        c = 1 - r / 255
-        m = 1 - g / 255
-        y = 1 - b / 255
-        k = min(c, m, y)
-
-        c = (c - k) / (1 - k)
-        m = (m - k) / (1 - k)
-        y = (y - k) / (1 - k)
-
-        return (
-            round(c * 100),
-            round(m * 100),
-            round(y * 100),
-            round(k * 100),
-        )
-
-    @staticmethod
-    def rgb_to_oklab(rgb: RGB) -> color_spaces.OKLab:
-        """Convert RGB to OKLab (Ottosson 2020).
-
-        Args:
-            rgb: RGB tuple of (red, green, blue) values (0-255)
-
-        Returns:
-            OKLab tuple (L in 0-1, a and b unbounded)
-
-        Raises:
-            ValueError: If rgb does not hold three channel values in 0-255.
-        """
-        _validate_rgb(rgb, "rgb_to_oklab")
-        return color_spaces.rgb_to_oklab(rgb)
-
-    @staticmethod
-    def rgb_to_oklch(rgb: RGB) -> color_spaces.OKLCh:
-        """Convert RGB to OKLCh (cylindrical OKLab).
-
-        Args:
-            rgb: RGB tuple of (red, green, blue) values (0-255)
-
-        Returns:
-            OKLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
-
-        Raises:
-            ValueError: If rgb does not hold three channel values in 0-255.
-        """
-        _validate_rgb(rgb, "rgb_to_oklch")
-        return color_spaces.rgb_to_oklch(rgb)
-
-    @staticmethod
-    def rgb_to_xyz(rgb: RGB) -> color_spaces.XYZ:
-        """Convert RGB to CIE XYZ (D65, Y normalized to 1).
-
-        Args:
-            rgb: RGB tuple of (red, green, blue) values (0-255)
-
-        Returns:
-            XYZ tuple with Y in 0-1
-
-        Raises:
-            ValueError: If rgb does not hold three channel values in 0-255.
-        """
-        _validate_rgb(rgb, "rgb_to_xyz")
-        return color_spaces.rgb_to_xyz(rgb)
-
-    @staticmethod
-    def rgb_to_lab(rgb: RGB) -> color_spaces.LAB:
-        """Convert RGB to CIELAB (D65, CIE 1976).
-
-        Args:
-            rgb: RGB tuple of (red, green, blue) values (0-255)
-
-        Returns:
-            LAB tuple (L in 0-100)
-
-        Raises:
-            ValueError: If rgb does not hold three channel values in 0-255.
-        """
-        _validate_rgb(rgb, "rgb_to_lab")
-        return color_spaces.rgb_to_lab(rgb)
-
-
-class ColorHarmony:
-    """Class for calculating color harmonies."""
-
-    VALID_ENGINES = {"oklch", "hsv_legacy"}
-
-    @staticmethod
-    def find_harmonies(base_color: RGB, engine: str = "oklch") -> Dict[str, List[RGB]]:
-        """Calculate color harmonies for a given base color.
-
-        Calculates complementary, analogous, triadic, and tetradic
-        color harmonies based on color theory principles.
-
-        Args:
-            base_color: RGB tuple of the base color
-            engine: Harmony engine. 'oklch' (default) rotates hue in OKLCh
-                and maps results into the sRGB gamut by hue-preserving
-                chroma reduction, giving perceptually even hue steps.
-                'hsv_legacy' reproduces the v1 HSV hue rotation.
-
-        Returns:
-            Dictionary mapping harmony type names to lists of RGB colors
-
-        Raises:
-            ValueError: If base_color does not hold three channel values
-                in 0-255, or engine is not 'oklch' or 'hsv_legacy'.
-        """
-        _validate_rgb(base_color, "find_harmonies")
-        if engine == "hsv_legacy":
-            return ColorHarmony._find_harmonies_hsv(base_color)
-        if engine != "oklch":
-            raise ValueError(
-                f"engine must be one of {ColorHarmony.VALID_ENGINES}, got {engine!r}"
-            )
-        return ColorHarmony._find_harmonies_oklch(base_color)
-
-    @staticmethod
-    def _find_harmonies_oklch(base_color: RGB) -> Dict[str, List[RGB]]:
-        """OKLCh hue rotation with hue-preserving gamut mapping."""
-        lightness, chroma, hue = color_spaces.rgb_to_oklch(base_color)
-
-        hue_sets: Dict[str, List[float]] = {
-            'complementary': [(hue + 180) % 360],
-            'analogous': [(hue - 30) % 360, hue, (hue + 30) % 360],
-            'triadic': [(hue + 120) % 360, hue, (hue + 240) % 360],
-            'tetradic': [hue, (hue + 90) % 360, (hue + 180) % 360, (hue + 270) % 360],
-        }
-
-        return {
-            key: [
-                color_spaces.gamut_map_oklch((lightness, chroma, h))
-                for h in hues
-            ]
-            for key, hues in hue_sets.items()
-        }
-
-    @staticmethod
-    def _find_harmonies_hsv(base_color: RGB) -> Dict[str, List[RGB]]:
-        """v1 HSV hue rotation, retained for reproducibility."""
-        r, g, b = base_color
-        h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-        h = h * 360
-
-        hsv_sets: Dict[str, List[Tuple[float, float, float]]] = {
-            'complementary': [((h + 180) % 360, s, v)],
-            'analogous': [
-                ((h - 30) % 360, s, v),
-                (h, s, v),
-                ((h + 30) % 360, s, v),
-            ],
-            'triadic': [
-                ((h + 120) % 360, s, v),
-                (h, s, v),
-                ((h + 240) % 360, s, v),
-            ],
-            'tetradic': [
-                (h, s, v),
-                ((h + 90) % 360, s, v),
-                ((h + 180) % 360, s, v),
-                ((h + 270) % 360, s, v),
-            ],
-        }
-
-        return {
-            key: [
-                tuple(round(x * 255) for x in colorsys.hsv_to_rgb(hh / 360, ss, vv))  # type: ignore[misc]
-                for hh, ss, vv in colors
-            ]
-            for key, colors in hsv_sets.items()
-        }
 
 
 class ImageAnalyzer:
@@ -558,7 +142,7 @@ class ImageAnalyzer:
         analyzer.save_analysis('output/', image_info)
     """
 
-    SUPPORTED_FORMATS = {'.png', '.jpg', '.jpeg', '.tiff', '.webp', '.psd'}
+    SUPPORTED_FORMATS = {".png", ".jpg", ".jpeg", ".tiff", ".webp", ".psd"}
 
     def analyze_image(
         self,
@@ -611,9 +195,7 @@ class ImageAnalyzer:
             OSError: If a custom cmyk_profile path cannot be opened.
         """
         if sort_by not in VALID_SORT_OPTIONS:
-            raise ValueError(
-                f"sort_by must be one of {VALID_SORT_OPTIONS}, got {sort_by!r}"
-            )
+            raise ValueError(f"sort_by must be one of {VALID_SORT_OPTIONS}, got {sort_by!r}")
         if isinstance(max_colors, str):
             if max_colors != "auto":
                 raise ValueError(
@@ -624,13 +206,9 @@ class ImageAnalyzer:
             or not isinstance(max_colors, int)
             or not 0 <= max_colors <= 256
         ):
-            raise ValueError(
-                f"max_colors must be between 0 and 256, got {max_colors!r}"
-            )
+            raise ValueError(f"max_colors must be between 0 and 256, got {max_colors!r}")
         if extractor not in VALID_EXTRACTORS:
-            raise ValueError(
-                f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}"
-            )
+            raise ValueError(f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}")
         if harmony_engine not in ColorHarmony.VALID_ENGINES:
             raise ValueError(
                 f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, "
@@ -638,8 +216,7 @@ class ImageAnalyzer:
             )
         if cmyk_method not in VALID_CMYK_METHODS:
             raise ValueError(
-                f"cmyk_method must be one of {VALID_CMYK_METHODS}, "
-                f"got {cmyk_method!r}"
+                f"cmyk_method must be one of {VALID_CMYK_METHODS}, " f"got {cmyk_method!r}"
             )
 
         file_path = Path(file_path)
@@ -678,9 +255,7 @@ class ImageAnalyzer:
             visible_pixels = sum(rgb_counts.values())
             if isinstance(max_colors, str):
                 k: Optional[int] = (
-                    None
-                    if len(rgb_counts) <= AUTO_PALETTE_THRESHOLD
-                    else AUTO_PALETTE_SIZE
+                    None if len(rgb_counts) <= AUTO_PALETTE_THRESHOLD else AUTO_PALETTE_SIZE
                 )
             elif max_colors == 0:
                 k = None
@@ -744,15 +319,17 @@ class ImageAnalyzer:
                 if idx < HARMONY_LIMIT
                 else {}
             )
-            colors.append(ColorInfo(
-                rgb=rgb,
-                hex=ColorConverter.rgb_to_hex(rgb),
-                cmyk=cmyk,
-                weight=weight,
-                oklch=color_spaces.normalize_oklch(color_spaces.rgb_to_oklch(rgb)),
-                harmonies=harmonies,
-                contrast=accessibility.contrast_report(rgb, dominant_color),
-            ))
+            colors.append(
+                ColorInfo(
+                    rgb=rgb,
+                    hex=ColorConverter.rgb_to_hex(rgb),
+                    cmyk=cmyk,
+                    weight=weight,
+                    oklch=color_spaces.normalize_oklch(color_spaces.rgb_to_oklch(rgb)),
+                    harmonies=harmonies,
+                    contrast=accessibility.contrast_report(rgb, dominant_color),
+                )
+            )
 
         return ImageInfo(
             filename=file_path.name,
@@ -760,9 +337,7 @@ class ImageAnalyzer:
             format=original_format,
             colors=colors,
             dominant_color=dominant_color,
-            cmyk_profile=(
-                Path(cmyk_profile).name if cmyk_profile else DEFAULT_CMYK_PROFILE_NAME
-            ),
+            cmyk_profile=(Path(cmyk_profile).name if cmyk_profile else DEFAULT_CMYK_PROFILE_NAME),
         )
 
     def save_analysis(
@@ -778,7 +353,7 @@ class ImageAnalyzer:
 
         Args:
             output_dir: Root directory where analysis files will be saved.
-            image_info: ImageInfo object containing the analysis results.
+            image_info: ImageInfo object containing analysis results.
             sort_by: The sorting criterion used (recorded in the output).
             output_format: Output format - 'txt' (default), 'json', or 'css'.
                 'css' emits three files: a CSS custom-properties stylesheet,
@@ -831,7 +406,7 @@ class ImageAnalyzer:
         output_dir = Path(output_dir)
 
         # sorted() gives a deterministic processing order across filesystems
-        for file_path in tqdm(sorted(input_dir.rglob('*')), desc="Processing files"):
+        for file_path in tqdm(sorted(input_dir.rglob("*")), desc="Processing files"):
             if file_path.suffix.lower() in self.SUPPORTED_FORMATS:
                 logger.info(f"Processing {file_path}...")
                 image_info = self.analyze_image(
