@@ -10,7 +10,5 @@ def bundled_profile_path() -> str:
     working directory pytest runs from.
     """
     return str(
-        resources.files("color_analysis_tool")
-        .joinpath("profiles")
-        .joinpath("ISOcoated_v2_eci.icc")
+        resources.files("color_analysis_tool").joinpath("profiles").joinpath("ISOcoated_v2_eci.icc")
     )
