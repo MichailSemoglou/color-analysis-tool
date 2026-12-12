@@ -58,9 +58,9 @@ palette. The seed is fixed (`clustering.KMEANS_SEED`).
 ## Harmonies are computed in OkLCh
 
 `ColorHarmony.find_harmonies()` now rotates hue in OkLCh and maps
-results into the sRGB gamut by hue-preserving chroma reduction. Harmony
-colors differ from v1 by construction: HSV hue steps are not perceptually
-even, OkLCh steps are. The v1 engine remains available:
+results into the sRGB gamut using the CSS Color 4 local-MINDE algorithm.
+Harmony colors differ from v1 by construction: HSV hue steps are not
+perceptually even, OkLCh steps are. The v1 engine remains available:
 
 ```python
 ColorHarmony.find_harmonies(rgb, engine="hsv_legacy")
