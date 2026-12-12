@@ -80,7 +80,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         help=(
             "Output format (default: txt). "
             "'css' emits three design-token files: "
-            "{name}_tokens.css (CSS custom properties, HEX and OKLCH), "
+            "{name}_tokens.css (CSS custom properties, HEX and OkLCh), "
             "{name}_tokens.json (W3C Design Token format), and "
             "{name}_tailwind.css (Tailwind CSS v4 @theme)."
         ),
@@ -102,8 +102,8 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         default="oklch",
         dest="harmony_engine",
         help=(
-            "Harmony engine (default: oklch). 'oklch' rotates hue in OKLCh "
-            "with hue-preserving gamut mapping; "
+            "Harmony engine (default: oklch). 'oklch' rotates hue in OkLCh "
+            "with CSS Color 4 gamut mapping; "
             "'hsv_legacy' reproduces the v1 HSV harmonies"
         ),
     )

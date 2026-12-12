@@ -12,7 +12,7 @@ def _hue_distance(h1, h2):
 
 
 class TestOklchEngine:
-    """Default engine: OKLCh hue rotation with gamut mapping."""
+    """Default engine: OkLCh hue rotation with gamut mapping."""
 
     def test_find_harmonies_returns_all_types(self):
         result = ColorHarmony.find_harmonies((255, 0, 0))

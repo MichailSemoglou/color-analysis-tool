@@ -7,9 +7,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
-A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OKLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
+A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OkLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
 
-v3.0.0 · released December 2026 · MIT
+v3.0.1 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -26,13 +26,13 @@ The Image Color Analysis Tool addresses this gap by unifying color extraction, h
 
 ## Related projects
 
-color-analysis-tool is a research instrument for computational color science. The numerical core is validated against published reference data (the Sharma CIEDE2000 test set, Ottosson’s OKLab constants), and the palette engine is deterministic by construction. Methods are documented against their primary sources, so results can be replicated and checked. Designers are served through standards-track output in OKLCh per CSS Color 4: W3C Design Tokens, CSS custom properties, and Tailwind CSS v4 `@theme`. For interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client), see [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project built for design teams.
+color-analysis-tool is a research instrument for computational color science. The numerical core is validated against published reference data (the Sharma CIEDE2000 test set, Ottosson’s OKLab constants), and the palette engine is deterministic by construction. Methods are documented against their primary sources, so results can be replicated and checked. Designers are served through standards-track output in OkLCh per CSS Color 4: W3C Design Tokens, CSS custom properties, and Tailwind CSS v4 `@theme`. For interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client), see [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project built for design teams.
 
 ## Features
 
 - **Perceptual Palette Extraction**: Deterministic k-means++ clustering in OKLab with coverage weights and near-duplicate merging at CIEDE2000 2.2; the v1 exact-counting pipeline remains available via `--extractor legacy`
-- **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, and OKLCh color formats
-- **Perceptual Color Harmony**: Complementary, analogous, triadic, and tetradic harmonies by OKLCh hue rotation with hue-preserving gamut mapping; v1 HSV harmonies via `--harmony-engine hsv_legacy`
+- **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, and OkLCh color formats
+- **Perceptual Color Harmony**: Complementary, analogous, triadic, and tetradic harmonies by OkLCh hue rotation with CSS Color 4 gamut mapping; v1 HSV harmonies via `--harmony-engine hsv_legacy`
 - **Accessibility Report**: WCAG 2.2 contrast ratios (AA/AAA) against white, black, and the dominant color, plus experimental APCA Lc values, in text, JSON, and token outputs; the CSS custom-properties file carries the white and black ratios
 - **Print-Ready CMYK**: ICC-based conversion through the bundled FOGRA39 profile (ISO Coated v2); custom profiles via `--cmyk-profile`; the v1 formula remains as `device_naive`
 - **Color Sorting Options**: Sort colors by weight, hue, saturation, or brightness
@@ -40,11 +40,11 @@ color-analysis-tool is a research instrument for computational color science. Th
 - **Dominant Color Detection**: Automatically identify the most prominent color
 - **Batch Processing**: Analyze multiple images recursively in directories, mirroring subdirectory structure
 - **Flexible Output**: Generate reports as plain text, structured JSON, or design-ready CSS tokens
-- **Design Token Export**: Output CSS custom properties (HEX and OKLCH), W3C Design Tokens JSON, and Tailwind CSS v4 `@theme` with `--format css`
+- **Design Token Export**: Output CSS custom properties (HEX and OkLCh), W3C Design Tokens JSON, and Tailwind CSS v4 `@theme` with `--format css`
 - **Format Support**: Works with PNG, JPG, TIFF, WebP, and PSD files
 - **Progress Tracking**: Visual progress bars for processing status
 - **CLI and API**: Use as a command-line tool or import as a Python library
-- **Tested**: 339 unit tests covering converters, harmonies, clustering, accessibility, analysis, CLI, and all output formats
+- **Tested**: Unit tests covering converters, harmonies, clustering, accessibility, analysis, CLI, and all output formats
 
 ## Installation
 
@@ -175,7 +175,7 @@ print(f"Dominant color: {image_info.dominant_color}")
 # Iterate through colors
 for color in image_info.colors[:10]:  # Top 10 colors
     print(f"RGB: {color.rgb}, HEX: {color.hex}, Weight: {color.weight}%")
-    print(f"  OKLCH: {color.oklch}, WCAG on white: {color.contrast.on_white.wcag_ratio}")
+    print(f"  OkLCh: {color.oklch}, WCAG on white: {color.contrast.on_white.wcag_ratio}")
     print(f"  Complementary: {color.harmonies['complementary']}")
 
 # Use utility classes directly (static methods - no instantiation needed)
@@ -191,7 +191,7 @@ The tool generates a detailed analysis file for each image with the following in
 - Image metadata (dimensions, format)
 - Dominant color information
 - Palette weights with sorting options
-- RGB, HEX, CMYK (FOGRA39), and OKLCH values for each significant color
+- RGB, HEX, CMYK (FOGRA39), and OkLCh values for each significant color
 - WCAG 2.2 contrast ratios and experimental APCA Lc values
 - Color harmonies for each major color
 - Design tokens (CSS, W3C, Tailwind v4) when using `--format css`
@@ -210,7 +210,7 @@ Color #1:
   RGB: (42, 157, 143)
   HEX: #2a9d8f
   CMYK (FOGRA39 (ISO Coated v2)): (79, 10, 49, 15)
-  OKLCH: oklch(0.6304 0.1013 183.0314)
+  OkLCh: oklch(0.6304 0.1013 183.0314)
   Weight: 25.0%
   Contrast on white: 3.32:1 (AA: no, AAA: no)
   Contrast on black: 6.32:1 (AA: yes, AAA: no)
@@ -414,7 +414,7 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {3.0.0},
+  version      = {3.0.1},
   year         = {2026},
   url          = {https://github.com/MichailSemoglou/color-analysis-tool},
   doi          = {10.5281/zenodo.17848058}

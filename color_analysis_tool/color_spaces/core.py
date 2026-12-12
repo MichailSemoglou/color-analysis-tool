@@ -1,13 +1,13 @@
 """Perceptual color space mathematics.
 
-Closed-form conversions between sRGB, CIE XYZ, CIELAB, OKLab, and OKLCh,
+Closed-form conversions between sRGB, CIE XYZ, CIELAB, OKLab, and OkLCh,
 plus CIEDE2000 color difference and WCAG relative luminance. Everything
 here is a pure function with no Pillow dependency, so the module can be
 reused by the clustering engine, the harmony engine, and the accessibility
 report alike.
 
 References:
-    OKLab and OKLCh: Ottosson (2020, December 23), "A perceptual color
+    OKLab and OkLCh: Ottosson (2020, December 23), "A perceptual color
         space for image processing" (matrices revised 2021-01-25),
         https://bottosson.github.io/posts/oklab/
     CIELAB: CIE 1976 L*a*b* colour space, D65 illuminant, ISO/CIE
@@ -17,6 +17,9 @@ References:
         21-30, https://doi.org/10.1002/col.20070
     Relative luminance: WCAG 2.2 (W3C Recommendation), "relative
         luminance" definition, https://www.w3.org/TR/WCAG22/
+    Gamut mapping: CSS Color Module Level 4, "Sample Pseudocode for the
+        Binary Search Gamut Mapping with Local MINDE",
+        https://www.w3.org/TR/css-color-4/#pseudo-binsearch
 """
 
 import math
@@ -35,6 +38,8 @@ _D65_ZN = 1.08883
 
 # Gamut membership tolerance for linear sRGB channels
 _GAMUT_TOLERANCE = 1e-4
+_GAMUT_JND = 0.02
+_GAMUT_EPSILON = 1e-4
 
 
 def _cbrt(x: float) -> float:
@@ -110,7 +115,7 @@ def oklab_to_rgb(lab: OKLab) -> RGB:
     """Convert OKLab to the nearest in-gamut sRGB color.
 
     Channels that land outside 0-1 are clamped; use gamut_map_oklch for
-    hue-preserving gamut mapping instead of clipping.
+    OkLCh chroma reduction with local MINDE instead of clipping.
 
     Args:
         lab: OKLab tuple (L in 0-1)
@@ -124,28 +129,28 @@ def oklab_to_rgb(lab: OKLab) -> RGB:
 
 
 def rgb_to_oklch(rgb: RGB) -> OKLCh:
-    """Convert an sRGB color to OKLCh (cylindrical OKLab).
+    """Convert an sRGB color to OkLCh (cylindrical OKLab).
 
     Args:
         rgb: RGB tuple of (red, green, blue) values (0-255)
 
     Returns:
-        OKLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
+        OkLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
     """
     return oklab_to_oklch(rgb_to_oklab(rgb))
 
 
 def oklab_to_oklch(lab: OKLab) -> OKLCh:
-    """Convert OKLab to OKLCh (cylindrical OKLab).
+    """Convert OKLab to OkLCh (cylindrical OKLab).
 
     Exact for out-of-gamut inputs, so cluster centroids can be
-    gamut-mapped in OKLCh rather than clipped by oklab_to_rgb.
+    gamut-mapped in OkLCh rather than clipped by oklab_to_rgb.
 
     Args:
         lab: OKLab tuple (L in 0-1)
 
     Returns:
-        OKLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
+        OkLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
     """
     lightness, a, b = lab
     chroma = math.hypot(a, b)
@@ -154,10 +159,10 @@ def oklab_to_oklch(lab: OKLab) -> OKLCh:
 
 
 def oklch_to_oklab(lch: OKLCh) -> OKLab:
-    """Convert OKLCh to OKLab.
+    """Convert OkLCh to OKLab.
 
     Args:
-        lch: OKLCh tuple (L, C, H in degrees)
+        lch: OkLCh tuple (L, C, H in degrees)
 
     Returns:
         OKLab tuple
@@ -169,16 +174,16 @@ def oklch_to_oklab(lch: OKLCh) -> OKLab:
 
 
 def normalize_oklch(lch: OKLCh) -> OKLCh:
-    """Round OKLCh coordinates for display (4 decimal places).
+    """Round OkLCh coordinates for display (4 decimal places).
 
     Hue is meaningless when chroma is zero (it is the atan2 of rounding
     noise), so achromatic colors report hue 0.
 
     Args:
-        lch: OKLCh tuple (L, C, H in degrees)
+        lch: OkLCh tuple (L, C, H in degrees)
 
     Returns:
-        Rounded OKLCh tuple
+        Rounded OkLCh tuple
     """
     lightness, chroma, hue = lch
     chroma = round(chroma, 4)
@@ -357,22 +362,57 @@ def relative_luminance(rgb: RGB) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
-def gamut_map_oklch(lch: OKLCh) -> RGB:
-    """Map an OKLCh color into the sRGB gamut, preserving hue and lightness.
+def _clip_oklab_to_srgb(lab: OKLab) -> Tuple[OKLab, RGB]:
+    """Clip OKLab to sRGB and return clipped OKLab and 8-bit RGB."""
+    linear = _oklab_to_linear_srgb(lab)
+    encoded = [min(1.0, max(0.0, _linear_channel_to_srgb(c))) for c in linear]
+    clipped_lab = _linear_srgb_to_oklab(*(_srgb_channel_to_linear(c) for c in encoded))
+    clipped_rgb = (
+        round(encoded[0] * 255),
+        round(encoded[1] * 255),
+        round(encoded[2] * 255),
+    )
+    return clipped_lab, clipped_rgb
 
-    Reduces chroma by binary search until the color fits the sRGB gamut,
-    per the CSS Color 4 gamut-mapping approach: clipping alone shifts hue,
-    while chroma reduction keeps the perceived hue constant. Lightness is
-    clamped into 0-1 first.
+
+def _delta_e_oklab(lab1: OKLab, lab2: OKLab) -> float:
+    """Return the Euclidean deltaEOK distance between two OKLab colors."""
+    return math.dist(lab1, lab2)
+
+
+def gamut_map_oklch(lch: OKLCh) -> RGB:
+    """Map an OkLCh color into the sRGB gamut using CSS Color 4 local MINDE.
+
+    Binary search reduces chroma along a constant-hue, constant-lightness
+    path. Local MINDE permits small deviations by comparing each candidate
+    with its clipped sRGB form using deltaEOK, with a just-noticeable
+    difference of 0.02 and convergence epsilon of 0.0001.
+    Gamut membership retains a 0.0001 tolerance for conversion roundoff;
+    returned channels are always clipped into the sRGB reference range.
+
+    Reference:
+        CSS Color Module Level 4, "Sample Pseudocode for the Binary Search
+        Gamut Mapping with Local MINDE",
+        https://www.w3.org/TR/css-color-4/#pseudo-binsearch
 
     Args:
-        lch: OKLCh tuple (L, C, H in degrees)
+        lch: OkLCh tuple (L, C, H in degrees)
 
     Returns:
         In-gamut RGB tuple of (red, green, blue) values (0-255)
+
+    Raises:
+        ValueError: If any component is non-finite or chroma is negative
     """
     lightness, chroma, hue = lch
-    lightness = min(1.0, max(0.0, lightness))
+    if not all(math.isfinite(component) for component in lch):
+        raise ValueError("OkLCh components must be finite")
+    if chroma < 0.0:
+        raise ValueError("OkLCh chroma must be non-negative")
+    if lightness >= 1.0:
+        return (255, 255, 255)
+    if lightness <= 0.0:
+        return (0, 0, 0)
 
     def fits(c: float) -> bool:
         linear = _oklab_to_linear_srgb(oklch_to_oklab((lightness, c, hue)))
@@ -381,11 +421,28 @@ def gamut_map_oklch(lch: OKLCh) -> RGB:
     if fits(chroma):
         return oklab_to_rgb(oklch_to_oklab((lightness, chroma, hue)))
 
+    current_lab = oklch_to_oklab((lightness, chroma, hue))
+    clipped_lab, clipped_rgb = _clip_oklab_to_srgb(current_lab)
+    if _delta_e_oklab(clipped_lab, current_lab) < _GAMUT_JND:
+        return clipped_rgb
+
     low, high = 0.0, chroma
-    for _ in range(32):
+    low_in_gamut = True
+    while high - low > _GAMUT_EPSILON:
         mid = (low + high) / 2.0
-        if fits(mid):
+        if low_in_gamut and fits(mid):
+            low = mid
+            continue
+
+        current_lab = oklch_to_oklab((lightness, mid, hue))
+        clipped_lab, clipped_rgb = _clip_oklab_to_srgb(current_lab)
+        delta_e = _delta_e_oklab(clipped_lab, current_lab)
+        if delta_e < _GAMUT_JND:
+            if _GAMUT_JND - delta_e < _GAMUT_EPSILON:
+                return clipped_rgb
+            low_in_gamut = False
             low = mid
         else:
             high = mid
-    return oklab_to_rgb(oklch_to_oklab((lightness, low, hue)))
+
+    return clipped_rgb

@@ -61,7 +61,7 @@ def _safe_output_stem(name: str) -> str:
 
 
 def _oklch_string(oklch: Tuple[float, float, float]) -> str:
-    """CSS Color 4 oklch() notation for an OKLCh tuple."""
+    """CSS Color 4 oklch() notation for an OkLCh tuple."""
     return f"oklch({oklch[0]} {oklch[1]} {oklch[2]})"
 
 
@@ -194,7 +194,7 @@ def _save_txt(
             f.write(f"  RGB: {color.rgb}\n")
             f.write(f"  HEX: {color.hex}\n")
             f.write(f"  CMYK ({image_info.cmyk_profile}): {color.cmyk}\n")
-            f.write(f"  OKLCH: {_oklch_string(color.oklch)}\n")
+            f.write(f"  OkLCh: {_oklch_string(color.oklch)}\n")
             f.write(f"  Weight: {color.weight}%\n")
 
             if color.contrast:
@@ -284,7 +284,7 @@ def _save_css(
     """Save palette as CSS custom properties, W3C Design Tokens, and Tailwind v4 theme.
 
     Three files are written to output_dir:
-    - {filename}_tokens.css   - CSS custom properties (HEX and OKLCH)
+    - {filename}_tokens.css   - CSS custom properties (HEX and OkLCh)
     - {filename}_tokens.json  - W3C Design Token Community Group format
     - {filename}_tailwind.css - Tailwind CSS v4 @theme block
 
@@ -377,7 +377,7 @@ def _save_css(
 
     # ── Tailwind CSS v4 @theme block ──────────────────────────────────
     # Tailwind v4 is CSS-first: colors live in an @theme block, not in
-    # tailwind.config.js. Values use OKLCH, the notation of Tailwind's
+    # tailwind.config.js. Values use OkLCh, the notation of Tailwind's
     # own default palette. The key derives from the filename and becomes
     # a class-name fragment, so runs of characters invalid in CSS
     # identifiers (spaces, dots, etc.) are replaced with hyphens

@@ -66,7 +66,7 @@ class Cluster:
 
     Attributes:
         rgb: Representative color of the cluster (centroid gamut-mapped to
-            sRGB, hue-preserving)
+            sRGB in OkLCh)
         weight: Percentage of visible pixels covered by the cluster (0-100)
     """
 
@@ -229,11 +229,11 @@ def _merge_near_duplicates(
 
 
 def _centroid_to_rgb(centroid: OKLab) -> RGB:
-    """Map a cluster centroid to sRGB, preserving hue and lightness.
+    """Map a cluster centroid to sRGB through OkLCh chroma reduction.
 
     A centroid averaged from in-gamut colors can still fall outside the
     sRGB gamut; clipping it with oklab_to_rgb would shift its hue. Route
-    through OKLCh and reduce chroma instead, per the CSS Color 4
+    through OkLCh and reduce chroma instead, per the CSS Color 4
     gamut-mapping approach used for harmony colors.
     """
     return gamut_map_oklch(oklab_to_oklch(centroid))

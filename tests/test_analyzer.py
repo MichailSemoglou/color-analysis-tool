@@ -1003,7 +1003,7 @@ class TestOutputLabels:
         info = analyzer.analyze_image(red_image)
         analyzer.save_analysis(tmp_path, info)
         content = (tmp_path / "red.png_analysis.txt").read_text()
-        assert "OKLCH: oklch(0.628 0.2577 29.2339)" in content
+        assert "OkLCh: oklch(0.628 0.2577 29.2339)" in content
 
     def test_txt_contains_wcag_and_apca(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -1088,7 +1088,7 @@ class TestContrastNoneGuard:
         assert "--color-1:" in css
         assert "contrast-on" not in css
         tokens = json.loads((tmp_path / "multi.png_tokens.json").read_text())
-        # OKLCh data survives even without a contrast report
+        # OkLCh data survives even without a contrast report
         extensions = tokens["palette"]["color-1"]["$extensions"]["com.color-analysis-tool"]
         assert "oklch" in extensions
         assert "wcag" not in extensions

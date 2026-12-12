@@ -2,13 +2,13 @@
 
 A Python tool for analyzing colors in images, providing detailed
 information about color distributions, perceptual harmonies, and color
-space conversions (RGB, HEX, CMYK, OKLab, OKLCh).
+space conversions (RGB, HEX, CMYK, OKLab, OkLCh).
 
 Features:
 - Perceptual palette extraction: deterministic k-means++ in OKLab
 - Single image and batch processing capabilities
 - Dominant color detection
-- Color harmony calculations in OKLCh (complementary, analogous,
+- Color harmony calculations in OkLCh (complementary, analogous,
   triadic, tetradic)
 - WCAG 2.2 contrast ratios and experimental APCA Lc values
 - ICC-based CMYK conversion (FOGRA39)
