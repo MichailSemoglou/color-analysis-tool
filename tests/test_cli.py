@@ -258,7 +258,7 @@ class TestEngineFlags:
         out = tmp_path / "out"
         run_cli(monkeypatch, red_image, out, "-f", "json")
         data = json.loads((out / "red.png_analysis.json").read_text())
-        # The OKLCh complement of red is not the HSV cyan
+        # The OkLCh complement of red is not the HSV cyan
         assert data["colors"][0]["harmonies"]["complementary"] != [[0, 255, 255]]
 
     def test_cmyk_profile_flag(self, monkeypatch, red_image, tmp_path):

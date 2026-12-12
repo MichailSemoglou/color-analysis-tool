@@ -55,12 +55,12 @@ color-analysis photo.jpg output/ --extractor legacy
 Extraction is deterministic: the same image always yields the same
 palette. The seed is fixed (`clustering.KMEANS_SEED`).
 
-## Harmonies are computed in OKLCh
+## Harmonies are computed in OkLCh
 
-`ColorHarmony.find_harmonies()` now rotates hue in OKLCh and maps
+`ColorHarmony.find_harmonies()` now rotates hue in OkLCh and maps
 results into the sRGB gamut by hue-preserving chroma reduction. Harmony
 colors differ from v1 by construction: HSV hue steps are not perceptually
-even, OKLCh steps are. The v1 engine remains available:
+even, OkLCh steps are. The v1 engine remains available:
 
 ```python
 ColorHarmony.find_harmonies(rgb, engine="hsv_legacy")
@@ -94,7 +94,7 @@ JSON output (`cmyk_profile`) and in the CMYK label of text reports.
 
 ## The Tailwind artifact is now Tailwind v4 CSS
 
-`--format css` emits `{name}_tailwind.css`, an `@theme` block with OKLCH
+`--format css` emits `{name}_tailwind.css`, an `@theme` block with OkLCh
 values for Tailwind CSS v4, instead of the v1 `{name}_tailwind.js`
 config snippet. Import it after your `tailwindcss` import:
 
@@ -109,7 +109,7 @@ Per color entry: `frequency` removed; `weight`, `oklch`, `wcag`, and
 `apca` added. `wcag` holds contrast ratios against white, black, and the
 dominant color with AA/AAA booleans; `apca` holds APCA Lc values marked
 `"status": "experimental"`. Top level: `cmyk_profile` added. The W3C
-Design Token file keeps HEX `$value`s and carries OKLCH, WCAG, and APCA
+Design Token file keeps HEX `$value`s and carries OkLCh, WCAG, and APCA
 data under `$extensions["com.color-analysis-tool"]`.
 
 APCA values are experimental and are not a WCAG conformance criterion;

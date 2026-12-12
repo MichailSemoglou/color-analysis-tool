@@ -88,7 +88,7 @@ class ColorInfo:
         weight: Percentage of visible image pixels covered by this color
             (cluster weight for the perceptual extractor, exact pixel
             frequency otherwise)
-        oklch: OKLCh coordinates (L in 0-1, C >= 0, H in degrees 0-360),
+        oklch: OkLCh coordinates (L in 0-1, C >= 0, H in degrees 0-360),
             rounded to 4 decimal places; achromatic colors report hue 0
         harmonies: Dictionary of color harmony types to lists of RGB colors
         contrast: WCAG 2.2 and APCA contrast report against white, black,

@@ -240,13 +240,13 @@ class ColorConverter:
 
     @staticmethod
     def rgb_to_oklch(rgb: RGB) -> color_spaces.OKLCh:
-        """Convert RGB to OKLCh (cylindrical OKLab).
+        """Convert RGB to OkLCh (cylindrical OKLab).
 
         Args:
             rgb: RGB tuple of (red, green, blue) values (0-255)
 
         Returns:
-            OKLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
+            OkLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
 
         Raises:
             ValueError: If rgb does not hold three channel values in 0-255.
