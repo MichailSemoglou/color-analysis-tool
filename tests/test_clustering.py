@@ -201,27 +201,37 @@ class TestCentroidToRgb:
         centroid = rgb_to_oklab((42, 157, 143))
         assert _centroid_to_rgb(centroid) == (42, 157, 143)
 
-    def test_out_of_gamut_centroid_preserves_hue_and_lightness(self):
-        # oklch(0.65, 0.5, 140) is far outside sRGB; clipping would shift
-        # the hue, chroma reduction keeps it
+    def test_out_of_gamut_centroid_keeps_hue_and_lightness_close(self):
+        # oklch(0.65, 0.5, 140) is far outside sRGB; local MINDE
+        # permits a small hue shift from the clipped candidate
         centroid = oklch_to_oklab((0.65, 0.5, 140.0))
         lightness, _, hue = rgb_to_oklch(_centroid_to_rgb(centroid))
         assert lightness == pytest.approx(0.65, abs=0.02)
-        assert hue == pytest.approx(140.0, abs=1.0)
+        assert hue == pytest.approx(140.0, abs=3.0)
 
 
 class TestExtractPaletteGamutMapping:
     def test_out_of_gamut_centroid_is_mapped_not_clipped(self):
-        # A 50/50 mix of white and a saturated red has an OKLab mean
-        # outside the sRGB gamut; with k=1 that mean is the centroid
+        # A 60/40 green-blue mix has an OKLab mean outside the sRGB
+        # gamut and beyond the initial clipped-color JND threshold
+        counts = {(0, 255, 0): 60, (0, 0, 255): 40}
+        clusters = extract_palette(counts, k=1)
+        assert len(clusters) == 1
+        lab_a = rgb_to_oklab((0, 255, 0))
+        lab_b = rgb_to_oklab((0, 0, 255))
+        centroid = tuple(0.6 * x + 0.4 * y for x, y in zip(lab_a, lab_b))
+        assert oklab_to_rgb(centroid) != clusters[0].rgb  # clipping would differ
+        want_lightness, _, want_hue = oklab_to_oklch(centroid)
+        lightness, _, hue = rgb_to_oklch(clusters[0].rgb)
+        assert lightness == pytest.approx(want_lightness, abs=0.02)
+        assert hue == pytest.approx(want_hue, abs=1.0)
+
+    def test_near_jnd_centroid_uses_initial_clip(self):
+        """Verify a near-JND centroid uses the initial clipped color."""
         counts = {(255, 255, 255): 50, (255, 0, 54): 50}
         clusters = extract_palette(counts, k=1)
         assert len(clusters) == 1
         lab_a = rgb_to_oklab((255, 255, 255))
         lab_b = rgb_to_oklab((255, 0, 54))
         centroid = tuple((x + y) / 2 for x, y in zip(lab_a, lab_b))
-        assert oklab_to_rgb(centroid) != clusters[0].rgb  # clipping would differ
-        want_lightness, _, want_hue = oklab_to_oklch(centroid)
-        lightness, _, hue = rgb_to_oklch(clusters[0].rgb)
-        assert lightness == pytest.approx(want_lightness, abs=0.02)
-        assert hue == pytest.approx(want_hue, abs=1.0)
+        assert clusters[0].rgb == oklab_to_rgb(centroid)

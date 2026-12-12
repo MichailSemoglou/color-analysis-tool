@@ -1,4 +1,4 @@
-"""Color harmony calculations in OKLCh and the legacy HSV space."""
+"""Color harmony calculations in OkLCh and the legacy HSV space."""
 
 import colorsys
 from typing import Dict, List, Tuple
@@ -22,9 +22,9 @@ class ColorHarmony:
 
         Args:
             base_color: RGB tuple of (red, green, blue) values (0-255)
-            engine: Harmony engine. 'oklch' (default) rotates hue in OKLCh
-                and maps results into the sRGB gamut by hue-preserving
-                chroma reduction, giving perceptually even hue steps.
+            engine: Harmony engine. 'oklch' (default) rotates hue in OkLCh
+                and maps results into the sRGB gamut with the CSS Color 4
+                algorithm, giving perceptually even hue steps.
                 'hsv_legacy' reproduces the v1 HSV hue rotation.
 
         Returns:
@@ -43,7 +43,7 @@ class ColorHarmony:
 
     @staticmethod
     def _find_harmonies_oklch(base_color: RGB) -> Dict[str, List[RGB]]:
-        """OKLCh hue rotation with hue-preserving gamut mapping."""
+        """OkLCh hue rotation with CSS Color 4 gamut mapping."""
         lightness, chroma, hue = color_spaces.rgb_to_oklch(base_color)
 
         hue_sets: Dict[str, List[float]] = {
