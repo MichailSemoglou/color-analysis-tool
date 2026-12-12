@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2026-12-13
+
+### Fixed
+
+- OkLCh gamut mapping now follows the CSS Color 4 binary search with local MINDE, including the initial clipped-color check and deltaEOK just-noticeable-difference refinement. Out-of-gamut palette and harmony colors can therefore retain more chroma where the specification permits it. Non-finite coordinates and negative chroma now raise `ValueError` instead of risking a non-terminating search
+
 ## [3.0.0] - 2026-12-12
 
 ### Changed
@@ -17,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Cluster representative colors no longer clip out-of-gamut centroids: a centroid averaged from in-gamut colors can still fall outside sRGB, and clipping shifted its hue. Centroids now convert through OKLCh and reduce chroma until they fit, the same CSS Color 4 gamut mapping the harmony engine uses
+- Cluster representative colors no longer clip out-of-gamut centroids: a centroid averaged from in-gamut colors can still fall outside sRGB, and clipping shifted its hue. Centroids now convert through OkLCh and reduce chroma until they fit, the same CSS Color 4 gamut mapping the harmony engine uses
 - README example outputs: corrected the fourth tetradic harmony of `#2a9d8f` to `RGB(158, 136, 57)` instead of `RGB(158, 146, 60)`
 
 ### Added
@@ -26,15 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - 2026-09-01
 
-The perceptual core release: palette extraction, harmony computation, and CMYK conversion move to perceptually uniform color science (OKLab, OKLCh, ICC color management), and an accessibility report joins the text, JSON, and design-token outputs. See [MIGRATION.md](MIGRATION.md) for upgrade notes.
+The perceptual core release: palette extraction, harmony computation, and CMYK conversion move to perceptually uniform color science (OKLab, OkLCh, ICC color management), and an accessibility report joins the text, JSON, and design-token outputs. See [MIGRATION.md](MIGRATION.md) for upgrade notes.
 
 ### Changed
 
 - **BREAKING**: `ColorInfo.frequency` renamed to `ColorInfo.weight`; the JSON field is renamed likewise, and text reports label it Weight
 - **BREAKING**: the default palette extractor is now deterministic k-means++ clustering in OKLab with visible-pixel coverage weights and near-duplicate cluster merging at CIEDE2000 2.2; the v1 pipeline (exact counting with median-cut quantization) remains available via `--extractor legacy`
-- **BREAKING**: harmonies are now computed by hue rotation in OKLCh with hue-preserving gamut mapping; the HSV engine remains available via `--harmony-engine hsv_legacy`
+- **BREAKING**: harmonies are now computed by hue rotation in OkLCh with hue-preserving gamut mapping; the HSV engine remains available via `--harmony-engine hsv_legacy`
 - **BREAKING**: CMYK values are now ICC-based, converting from sRGB through the bundled FOGRA39 profile (ISO Coated v2, ECI) with perceptual rendering intent; the previous undercolor-removal formula remains available as `method="device_naive"` on `rgb_to_cmyk`
-- **BREAKING**: `--format css` now emits `{name}_tailwind.css` (a Tailwind CSS v4 `@theme` block with OKLCH values) instead of the v3 `{name}_tailwind.js` config snippet
+- **BREAKING**: `--format css` now emits `{name}_tailwind.css` (a Tailwind CSS v4 `@theme` block with OkLCh values) instead of the v3 `{name}_tailwind.js` config snippet
 - **BREAKING**: the JSON schema replaces `frequency` with `weight` and adds per-color `oklch`, `wcag`, and `apca` fields plus a top-level `cmyk_profile` field
 - `--colors auto` under the perceptual extractor now reduces high-color images to a bounded 32-color palette by clustering instead of median-cut quantization
 - The package description (PyPI summary) was rewritten for the v2 scope: palette extraction, harmony analysis, and design-token export
@@ -43,9 +49,9 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 ### Added
 
 - Perceptual palette engine: seeded, deterministic k-means++ in OKLab (Ottosson 2020) with exact visible-pixel coverage weights and near-duplicate merging at CIEDE2000 2.2 (Sharma et al. 2005), roughly one just-noticeable difference
-- Perceptual harmonies: OKLCh hue rotation with hue-preserving chroma reduction by binary search until colors fit the sRGB gamut
+- Perceptual harmonies: OkLCh hue rotation with hue-preserving chroma reduction by binary search until colors fit the sRGB gamut
 - Accessibility report: WCAG 2.2 contrast ratios with AA/AAA labels against white, black, and the dominant color, plus APCA Lc values clearly labeled as experimental and non-normative, in text, JSON, and design-token JSON outputs; the CSS custom-properties file carries the white and black ratios
-- OKLCH values in text and JSON reports, as CSS custom properties (`--color-N-oklch`), in the design token `$extensions`, and as the value notation of the Tailwind v4 `@theme` artifact
+- OkLCh values in text and JSON reports, as CSS custom properties (`--color-N-oklch`), in the design token `$extensions`, and as the value notation of the Tailwind v4 `@theme` artifact
 - Extended color space conversions on `ColorConverter`: `rgb_to_oklab`, `rgb_to_oklch`, `rgb_to_xyz`, `rgb_to_lab`
 - `--cmyk-profile PATH` for custom ICC destination profiles; the profile used is recorded in JSON output and text reports
 - `--cmyk-method device_naive` (CLI) and `cmyk_method=` (API) make the v1 CMYK formula selectable end to end
@@ -197,6 +203,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[3.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v1.4.0...v2.0.0
