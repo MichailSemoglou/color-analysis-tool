@@ -9,7 +9,7 @@
 
 A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OkLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
 
-v3.0.1 · released December 2026 · MIT
+v3.1.0 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -34,6 +34,7 @@ color-analysis-tool is a research instrument for computational color science. Th
 - **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, and OkLCh color formats
 - **Perceptual Color Harmony**: Complementary, analogous, triadic, and tetradic harmonies by OkLCh hue rotation with CSS Color 4 gamut mapping; v1 HSV harmonies via `--harmony-engine hsv_legacy`
 - **Accessibility Report**: WCAG 2.2 contrast ratios (AA/AAA) against white, black, and the dominant color, plus experimental APCA Lc values, in text, JSON, and token outputs; the CSS custom-properties file carries the white and black ratios
+- **Color-Managed Ingestion**: Embedded and explicit ICC input profiles transformed to sRGB before analysis, with FOGRA39 decoding for untagged CMYK images and source-profile provenance in every output
 - **Print-Ready CMYK**: ICC-based conversion through the bundled FOGRA39 profile (ISO Coated v2); custom profiles via `--cmyk-profile`; the v1 formula remains as `device_naive`
 - **Color Sorting Options**: Sort colors by weight, hue, saturation, or brightness
 - **Automatic Palette Sizing**: Bounded palettes out of the box: high-color images are reduced to 32 colors automatically; use `--colors N` for explicit control or `--colors 0` to disable
@@ -80,7 +81,22 @@ pip install .
 pip install -e ".[dev]"
 ```
 
+### Docker
+
+The Dockerfile uses Python 3.13 and the resolved runtime versions in `requirements.lock`.
+
+```bash
+docker build -t color-analysis-tool:3.1.0 .
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:3.1.0 /data/photo.jpg /data/output --format json
+```
+
+The mount makes the current directory available as `/data`; input and output paths in the command refer to that mount.
+
 ## Usage
+
+### Color-managed input
+
+Embedded ICC profiles are transformed to the sRGB working space before pixel counting. Use `--input-profile PATH` or `input_profile=` to override an embedded profile or characterize an untagged scan. Untagged CMYK images use the bundled FOGRA39 profile; other untagged images are assumed to be sRGB. Alpha is preserved, and the source profile is recorded in every output.
 
 ### Command Line Interface
 
@@ -121,6 +137,9 @@ color-analysis path/to/image.jpg output/directory --extractor legacy --harmony-e
 color-analysis path/to/image/directory output/directory -c 64 -s hue -f json -v
 color-analysis path/to/image/directory output/directory -c 32 -f css
 
+# Override the embedded input profile or characterize an untagged scan
+color-analysis scan.tiff output/directory --input-profile path/to/source.icc
+
 # Show version
 color-analysis --version
 ```
@@ -139,6 +158,9 @@ image_info = analyzer.analyze_image('path/to/image.jpg', sort_by='hue')
 
 # Reduce to 32 colors before analysis (recommended for photos)
 image_info = analyzer.analyze_image('path/to/image.jpg', max_colors=32)
+
+# Override the embedded input profile or characterize an untagged scan
+image_info = analyzer.analyze_image('scan.tiff', input_profile='path/to/source.icc')
 
 # Save as plain text (default)
 analyzer.save_analysis('output/directory', image_info)
@@ -188,7 +210,7 @@ harmonies = ColorHarmony.find_harmonies((255, 128, 64))
 
 The tool generates a detailed analysis file for each image with the following information:
 
-- Image metadata (dimensions, format)
+- Image metadata (dimensions, format, input profile)
 - Dominant color information
 - Palette weights with sorting options
 - RGB, HEX, CMYK (FOGRA39), and OkLCh values for each significant color
@@ -202,6 +224,7 @@ The tool generates a detailed analysis file for each image with the following in
 Image Analysis for example.png
 Dimensions: 100x100
 Format: PNG
+Input Profile: sRGB
 Dominant Color: RGB(42, 157, 143)
 
 Colors (sorted by frequency):
@@ -237,15 +260,18 @@ Color #2:
   ...
 ```
 
-**JSON output** (`-f json`; only the first of the four palette entries is shown):
+**JSON output** (`-f json`; only the first of the four palette entries is shown). Each document records its schema and software versions. The packaged Draft 2020-12 schema is `color_analysis_tool/schemas/analysis-v1.json`.
 
 ```json
 {
+  "schema_version": "1.0",
+  "software_version": "3.1.0",
   "filename": "example.png",
   "dimensions": { "width": 100, "height": 100 },
   "format": "PNG",
   "sorted_by": "frequency",
   "cmyk_profile": "FOGRA39 (ISO Coated v2)",
+  "input_profile": "sRGB",
   "dominant_color": [42, 157, 143],
   "colors": [
     {
@@ -291,6 +317,7 @@ Color #2:
 ```css
 /* Color palette extracted from example.png by Image Color Analysis Tool */
 /* 4 colors, sorted by frequency */
+/* Input profile: sRGB */
 :root {
   --color-1: #2a9d8f; /* RGB(42, 157, 143) · 25.0% */
   --color-1-oklch: oklch(0.6304 0.1013 183.0314);
@@ -312,7 +339,7 @@ Color #2:
 ```json
 {
   "$schema": "https://design-tokens.github.io/community-group/format/",
-  "$metadata": { "source": "example.png" },
+  "$metadata": { "source": "example.png", "input_profile": "sRGB" },
   "palette": {
     "color-1": {
       "$type": "color",
@@ -343,6 +370,7 @@ Color #2:
 ```css
 /* Tailwind CSS v4 palette - extracted from example.png */
 /* Import after your tailwindcss import: @import "./example.png_tailwind.css"; */
+/* Input profile: sRGB */
 @theme {
   --color-example-png-1: oklch(0.6304 0.1013 183.0314); /* 25.0% */
   --color-example-png-2: oklch(0.5862 0.1533 257.2335); /* 25.0% */
@@ -414,10 +442,9 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {3.0.1},
+  version      = {3.1.0},
   year         = {2026},
-  url          = {https://github.com/MichailSemoglou/color-analysis-tool},
-  doi          = {10.5281/zenodo.17848058}
+  url          = {https://github.com/MichailSemoglou/color-analysis-tool}
 }
 ```
 

@@ -180,8 +180,6 @@ cython_debug/
 # Project-specific
 output/
 new/
-.github/instructions.md
-.kimi/instructions.md
 *.jpg
 *.jpeg
 *.png
@@ -205,9 +203,4 @@ new/
 
 ROADMAP.md
 20260902_INNOVATION_REVIEW.md
-20260905_RESEARCH_VERIFICATION_FRAMEWORK.md
-AGENTS.md
-
-kilo.json
-
 papers/

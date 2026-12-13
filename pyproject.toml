@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "color-analysis-tool"
-version = "3.0.1"
+version = "3.1.0"
 description = "Deterministic, color-managed color analysis for computational color research"
 readme = "README.md"
 license = "MIT"
@@ -61,6 +61,7 @@ dev = [
     "black>=26.10.1",
     "isort>=5.12.0",
     "flake8>=6.0.0",
+    "jsonschema>=4.23.0",
     "mypy>=1.0.0",
     "ruff>=0.6.0",
     "build>=0.10.0",
@@ -86,7 +87,9 @@ include = [
     "/CHANGELOG.md",
     "/MIGRATION.md",
     "/REFERENCES.md",
-    "/CITATION.cff"
+    "/CITATION.cff",
+    "/Dockerfile",
+    "/requirements.lock"
 ]
 
 [tool.hatch.build.targets.wheel]

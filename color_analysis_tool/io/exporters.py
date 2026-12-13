@@ -18,6 +18,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
+from .. import __version__
+
 if TYPE_CHECKING:
     from ..accessibility import ContrastAgainst, ContrastReport
     from ..analyzer import ImageInfo
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 VALID_OUTPUT_FORMATS = {"txt", "json", "css"}
+ANALYSIS_SCHEMA_VERSION = "1.0"
 
 # Hard cap on colors written by any exporter (safety valve for max_colors=0)
 MAX_OUTPUT_COLORS = 1000
@@ -178,6 +181,7 @@ def _save_txt(
         f.write(f"Image Analysis for {_sanitize_display_name(image_info.filename)}\n")
         f.write(f"Dimensions: {image_info.dimensions[0]}x{image_info.dimensions[1]}\n")
         f.write(f"Format: {image_info.format}\n")
+        f.write(f"Input Profile: {_sanitize_display_name(image_info.input_profile)}\n")
 
         if image_info.dominant_color:
             f.write(f"Dominant Color: RGB{image_info.dominant_color}\n")
@@ -248,11 +252,14 @@ def _save_json(
             truncation; recorded under the truncated_from key.
     """
     data: Dict[str, object] = {
+        "schema_version": ANALYSIS_SCHEMA_VERSION,
+        "software_version": __version__,
         "filename": image_info.filename,
         "dimensions": {"width": image_info.dimensions[0], "height": image_info.dimensions[1]},
         "format": image_info.format,
         "sorted_by": sort_by,
         "cmyk_profile": image_info.cmyk_profile,
+        "input_profile": image_info.input_profile,
         "dominant_color": list(image_info.dominant_color) if image_info.dominant_color else None,
         "colors": [
             {
@@ -307,6 +314,7 @@ def _save_css(
     css_lines = [
         f"/* Color palette extracted from {stem} by Image Color Analysis Tool */",
         f"/* {len(colors)} colors, sorted by {sort_by} */",
+        f"/* Input profile: {_sanitize_display_name(image_info.input_profile)} */",
     ]
     if truncated_from:
         css_lines.append(
@@ -363,7 +371,10 @@ def _save_css(
             "$value": ColorConverter.rgb_to_hex(image_info.dominant_color),
             "$description": "Highest-weight color in the image",
         }
-    metadata: Dict[str, object] = {"source": stem}
+    metadata: Dict[str, object] = {
+        "source": stem,
+        "input_profile": _sanitize_display_name(image_info.input_profile),
+    }
     if truncated_from:
         metadata["truncated_from"] = truncated_from
     tokens_wrapper = {
@@ -385,6 +396,7 @@ def _save_css(
     tw_lines = [
         f"/* Tailwind CSS v4 palette - extracted from {stem} */",
         f'/* Import after your tailwindcss import: @import "./{stem}_tailwind.css"; */',
+        f"/* Input profile: {_sanitize_display_name(image_info.input_profile)} */",
     ]
     if truncated_from:
         tw_lines.append(

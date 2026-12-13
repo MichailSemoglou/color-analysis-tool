@@ -1,14 +1,16 @@
 """Tests for ImageAnalyzer using synthetic in-memory images."""
 
 import json
-import os
+from importlib import resources
 
+import jsonschema
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms
 
+from color_analysis_tool import __version__
 from color_analysis_tool.analyzer import ColorConverter, ColorInfo, ImageAnalyzer, ImageInfo
 
-from .helpers import bundled_profile_path
+from .helpers import bundled_profile_path, srgb_profile_bytes
 
 
 @pytest.fixture
@@ -221,6 +223,36 @@ class TestSaveAnalysisJson:
         assert data["filename"] == "red.png"
         assert "colors" in data
         assert "dominant_color" in data
+
+    def test_json_matches_published_schema(
+        self,
+        analyzer,
+        red_image,
+        two_color_image,
+        fully_transparent_image,
+        tmp_path,
+        monkeypatch,
+    ):
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.Draft202012Validator.check_schema(schema)
+        validator = jsonschema.Draft202012Validator(schema)
+
+        for image_path in (red_image, two_color_image, fully_transparent_image):
+            info = analyzer.analyze_image(image_path)
+            analyzer.save_analysis(tmp_path, info, output_format="json")
+            data = json.loads((tmp_path / f"{image_path.name}_analysis.json").read_text())
+            assert data["schema_version"] == "1.0"
+            assert data["software_version"] == __version__
+            validator.validate(data)
+
+        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
+        analyzer.save_analysis(tmp_path, _multi_color_info(3), output_format="json")
+        data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
+        validator.validate(data)
 
     def test_json_dominant_color(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -620,6 +652,166 @@ class TestImageModes:
         assert analyzer.analyze_image(path) is None
 
 
+# ── color-managed ingestion ──────────────────────────────────────────────────
+
+
+class TestInputProfiles:
+    def test_untagged_rgb_assumes_srgb(self, analyzer, red_image):
+        result = analyzer.analyze_image(red_image)
+        assert result.input_profile == "sRGB"
+        assert result.dominant_color == (255, 0, 0)
+
+    def test_embedded_srgb_profile_preserves_alpha(self, analyzer, tmp_path):
+        img = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
+        img.putpixel((0, 0), (0, 255, 0, 0))
+        path = tmp_path / "embedded-rgba.png"
+        img.save(path, icc_profile=srgb_profile_bytes())
+        result = analyzer.analyze_image(path)
+        assert result.input_profile == "sRGB built-in"
+        assert result.dominant_color == (255, 0, 0)
+        assert result.colors[0].weight == 100.0
+
+    def test_explicit_profile_overrides_embedded_profile(self, analyzer, tmp_path):
+        path = tmp_path / "mis-tagged.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=b"invalid profile")
+        profile = tmp_path / "working-srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        result = analyzer.analyze_image(path, input_profile=profile)
+        assert result.input_profile == "working-srgb.icc"
+        assert result.dominant_color == (255, 0, 0)
+
+    def test_invalid_embedded_profile_returns_none(self, analyzer, tmp_path):
+        path = tmp_path / "invalid-profile.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=b"invalid profile")
+        assert analyzer.analyze_image(path) is None
+
+    def test_embedded_pycms_error_returns_none(self, analyzer, tmp_path, monkeypatch):
+        path = tmp_path / "embedded-profile.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=srgb_profile_bytes())
+
+        def raise_profile_error(_):
+            raise ImageCms.PyCMSError("invalid profile")
+
+        monkeypatch.setattr(
+            "color_analysis_tool.color_spaces.ingestion.ImageCms.ImageCmsProfile",
+            raise_profile_error,
+        )
+        assert analyzer.analyze_image(path) is None
+
+    def test_missing_explicit_profile_raises(self, analyzer, red_image, tmp_path):
+        with pytest.raises(OSError, match="cannot open profile"):
+            analyzer.analyze_image(red_image, input_profile=tmp_path / "missing.icc")
+
+    def test_untagged_cmyk_uses_fogra39(self, analyzer, tmp_path):
+        path = tmp_path / "untagged-cmyk.tiff"
+        Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path)
+        result = analyzer.analyze_image(path)
+        assert result.input_profile == "FOGRA39 (ISO Coated v2)"
+        assert result.dominant_color == (221, 43, 28)
+        assert result.dominant_color != (255, 0, 0)
+
+    def test_embedded_cmyk_profile_is_used(self, analyzer, tmp_path):
+        path = tmp_path / "embedded-cmyk.tiff"
+        with open(bundled_profile_path(), "rb") as profile_file:
+            profile_data = profile_file.read()
+        Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path, icc_profile=profile_data)
+        result = analyzer.analyze_image(path)
+        assert result.input_profile == "ISO Coated v2 (ECI)"
+        assert result.dominant_color == (221, 43, 28)
+
+    def test_palette_image_with_embedded_profile(self, analyzer, tmp_path):
+        img = Image.new("P", (4, 4), color=0)
+        img.putpalette([255, 0, 0] + [0, 0, 0] * 255)
+        path = tmp_path / "palette-profile.png"
+        img.save(path, icc_profile=srgb_profile_bytes())
+        result = analyzer.analyze_image(path)
+        assert result.input_profile == "sRGB built-in"
+        assert result.dominant_color == (255, 0, 0)
+
+    def test_managed_ingestion_requires_littlecms(self, analyzer, red_image, tmp_path, monkeypatch):
+        monkeypatch.setattr("color_analysis_tool.color_spaces.ingestion._HAS_IMAGECMS", False)
+        assert analyzer.analyze_image(red_image).input_profile == "sRGB"
+        path = tmp_path / "untagged-cmyk.tiff"
+        Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path)
+        with pytest.raises(RuntimeError, match="LittleCMS"):
+            analyzer.analyze_image(path)
+
+    def test_incompatible_explicit_profile_returns_none(self, analyzer, red_image):
+        result = analyzer.analyze_image(red_image, input_profile=bundled_profile_path())
+        assert result is None
+
+    def test_batch_continues_after_transform_failure(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        with open(bundled_profile_path(), "rb") as profile_file:
+            profile_data = profile_file.read()
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(
+            input_dir / "bad.tiff",
+            icc_profile=profile_data,
+        )
+        Image.new("RGB", (4, 4), (0, 255, 0)).save(input_dir / "good.png")
+        output_dir = tmp_path / "output"
+        analyzer.batch_process(input_dir, output_dir)
+        assert not (output_dir / "bad.tiff_analysis.txt").exists()
+        assert (output_dir / "good.png_analysis.txt").exists()
+
+    def test_invalid_explicit_profile_contents_raise(self, analyzer, red_image, tmp_path):
+        profile = tmp_path / "invalid.icc"
+        profile.write_bytes(b"invalid profile")
+        with pytest.raises(OSError, match="cannot open profile"):
+            analyzer.analyze_image(red_image, input_profile=profile)
+
+    def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, tmp_path, monkeypatch):
+        path = tmp_path / "embedded-profile.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=srgb_profile_bytes())
+        monkeypatch.setattr(
+            "color_analysis_tool.color_spaces.ingestion.ImageCms.getProfileName",
+            lambda _: "   ",
+        )
+        result = analyzer.analyze_image(path)
+        assert result.input_profile == "Unnamed ICC profile"
+        analyzer.save_analysis(tmp_path, result, output_format="json")
+        data = json.loads((tmp_path / "embedded-profile.png_analysis.json").read_text())
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+
+    def test_input_profile_is_recorded_in_every_output(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        text = (tmp_path / "red.png_analysis.txt").read_text()
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        css = (tmp_path / "red.png_tokens.css").read_text()
+        tokens = json.loads((tmp_path / "red.png_tokens.json").read_text())
+        tailwind = (tmp_path / "red.png_tailwind.css").read_text()
+        assert "Input Profile: sRGB" in text
+        assert data["input_profile"] == "sRGB"
+        assert "Input profile: sRGB" in css
+        assert tokens["$metadata"]["input_profile"] == "sRGB"
+        assert "Input profile: sRGB" in tailwind
+
+    def test_batch_forwards_input_profile(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(input_dir / "red.png")
+        profile = tmp_path / "working-srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        analyzer.batch_process(
+            input_dir,
+            tmp_path / "output",
+            output_format="json",
+            input_profile=profile,
+        )
+        data = json.loads((tmp_path / "output/red.png_analysis.json").read_text())
+        assert data["input_profile"] == "working-srgb.icc"
+
+
 # ── save_analysis edge cases ─────────────────────────────────────────────────
 
 
@@ -742,7 +934,7 @@ class TestFilenameSanitization:
         # encoding would raise UnicodeEncodeError and abort the batch
         from color_analysis_tool.io.exporters import _safe_output_stem
 
-        name = os.fsdecode(b"bad-\xff.png")
+        name = b"bad-\xff.png".decode("utf-8", "surrogateescape")
         stem = _safe_output_stem(name)
         assert stem == _safe_output_stem(name)  # deterministic
         assert stem.startswith("bad-.png-")

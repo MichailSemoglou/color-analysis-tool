@@ -2,6 +2,13 @@
 
 from importlib import resources
 
+from PIL import ImageCms
+
+
+def srgb_profile_bytes() -> bytes:
+    """Return an sRGB ICC profile for color-managed ingestion tests."""
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
 
 def bundled_profile_path() -> str:
     """Absolute path to the bundled FOGRA39 ICC profile.
