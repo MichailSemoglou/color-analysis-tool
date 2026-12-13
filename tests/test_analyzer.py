@@ -1,12 +1,11 @@
 """Tests for ImageAnalyzer using synthetic in-memory images."""
 
 import json
-import os
 from importlib import resources
 
 import jsonschema
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms
 
 from color_analysis_tool import __version__
 from color_analysis_tool.analyzer import ColorConverter, ColorInfo, ImageAnalyzer, ImageInfo
@@ -879,7 +878,7 @@ class TestFilenameSanitization:
         # encoding would raise UnicodeEncodeError and abort the batch
         from color_analysis_tool.io.exporters import _safe_output_stem
 
-        name = os.fsdecode(b"bad-\xff.png")
+        name = b"bad-\xff.png".decode("utf-8", "surrogateescape")
         stem = _safe_output_stem(name)
         assert stem == _safe_output_stem(name)  # deterministic
         assert stem.startswith("bad-.png-")
