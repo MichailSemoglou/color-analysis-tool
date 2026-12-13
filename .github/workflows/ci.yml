@@ -19,11 +19,12 @@ permissions:
 
 jobs:
   test:
-    name: Test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
@@ -53,10 +54,88 @@ jobs:
       - name: Run tests
         run: pytest -v
 
+      - name: Run CLI smoke test
+        shell: python
+        run: |
+          import json
+          import shutil
+          import subprocess
+          import tempfile
+          from importlib import resources
+          from pathlib import Path
+
+          import jsonschema
+          from PIL import Image
+
+          executable = shutil.which("color-analysis")
+          assert executable is not None
+          schema = json.loads(
+              resources.files("color_analysis_tool")
+              .joinpath("schemas/analysis-v1.json")
+              .read_text(encoding="utf-8")
+          )
+          with tempfile.TemporaryDirectory() as temp_dir:
+              directory = Path(temp_dir)
+              source = directory / "smoke.png"
+              image = Image.new("RGB", (2, 2), (255, 0, 0))
+              image.putpixel((1, 1), (0, 0, 255))
+              image.save(source)
+              subprocess.run(
+                  [
+                      executable,
+                      str(source),
+                      str(directory / "output"),
+                      "--colors",
+                      "2",
+                      "--format",
+                      "json",
+                  ],
+                  check=True,
+              )
+              data = json.loads(
+                  (directory / "output/smoke.png_analysis.json").read_text(encoding="utf-8")
+              )
+              jsonschema.validate(data, schema)
+
+  docker-smoke:
+    name: Docker smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build -t color-analysis-tool:ci .
+
+      - name: Run container analysis
+        run: |
+          docker run --rm --entrypoint python color-analysis-tool:ci -c '
+          import json
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          from PIL import Image
+
+          with tempfile.TemporaryDirectory() as temp_dir:
+              directory = Path(temp_dir)
+              source = directory / "smoke.png"
+              Image.new("RGB", (2, 2), (255, 0, 0)).save(source)
+              subprocess.run(
+                  ["color-analysis", str(source), str(directory / "output"), "--format", "json"],
+                  check=True,
+              )
+              data = json.loads(
+                  (directory / "output/smoke.png_analysis.json").read_text(encoding="utf-8")
+              )
+              assert data["schema_version"] == "1.0"
+          '
+
   publish:
     name: Publish to PyPI
     if: (github.event_name == 'release' && github.event.action == 'published') || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
-    needs: test
+    needs: [test, docker-smoke]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
