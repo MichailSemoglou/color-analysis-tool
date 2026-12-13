@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-13
+
+### Added
+
+- Color-managed ingestion with embedded and explicit ICC input profiles, FOGRA39 decoding for untagged CMYK images, and source-profile provenance in every output
+- Analysis JSON records its schema and software versions; the matching JSON Schema is packaged as `color_analysis_tool/schemas/analysis-v1.json`
+- Dockerfile and `requirements.lock` for a container with resolved runtime dependency versions
+
+### Changed
+
+- Citation metadata and the BibTeX example now use the version-specific Zenodo DOI
+
 ## [3.0.1] - 2026-12-13
 
 ### Fixed
@@ -203,6 +215,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[3.1.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.0...v2.0.1

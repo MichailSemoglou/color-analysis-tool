@@ -53,6 +53,12 @@ comments stay plain ASCII.
 - The maintainer takes care of changelog entries, versioning, and release
   notes.
 
+## Release Maintenance
+
+Before a release, refresh `requirements.lock` from a clean runtime installation
+and test the Docker workflow. After Zenodo registers the release archive, update
+`CITATION.cff` and the README BibTeX example with the version-specific DOI.
+
 ## Reporting Issues
 
 Bug reports and feature requests go to GitHub Issues. Report security
