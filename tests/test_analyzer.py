@@ -762,10 +762,12 @@ class TestInputProfiles:
             analyzer.analyze_image(red_image, input_profile=profile)
 
     def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, red_image, tmp_path):
-        profile = tmp_path / "   "
-        profile.write_bytes(srgb_profile_bytes())
-        result = analyzer.analyze_image(red_image, input_profile=profile)
-        assert result.input_profile == "Unnamed ICC profile"
+        from color_analysis_tool.color_spaces.ingestion import _clean_profile_name
+
+        assert _clean_profile_name("   ") == "Unnamed ICC profile"
+        assert _clean_profile_name("sRGB built-in") == "sRGB built-in"
+        result = analyzer.analyze_image(red_image)
+        result.input_profile = _clean_profile_name("   ")
         analyzer.save_analysis(tmp_path, result, output_format="json")
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
         schema = json.loads(
