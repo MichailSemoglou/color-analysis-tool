@@ -761,15 +761,17 @@ class TestInputProfiles:
         with pytest.raises(OSError, match="cannot open profile"):
             analyzer.analyze_image(red_image, input_profile=profile)
 
-    def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, red_image, tmp_path):
-        from color_analysis_tool.color_spaces.ingestion import _clean_profile_name
-
-        assert _clean_profile_name("   ") == "Unnamed ICC profile"
-        assert _clean_profile_name("sRGB built-in") == "sRGB built-in"
-        result = analyzer.analyze_image(red_image)
-        result.input_profile = _clean_profile_name("   ")
+    def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, tmp_path, monkeypatch):
+        path = tmp_path / "embedded-profile.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=srgb_profile_bytes())
+        monkeypatch.setattr(
+            "color_analysis_tool.color_spaces.ingestion.ImageCms.getProfileName",
+            lambda _: "   ",
+        )
+        result = analyzer.analyze_image(path)
+        assert result.input_profile == "Unnamed ICC profile"
         analyzer.save_analysis(tmp_path, result, output_format="json")
-        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        data = json.loads((tmp_path / "embedded-profile.png_analysis.json").read_text())
         schema = json.loads(
             resources.files("color_analysis_tool")
             .joinpath("schemas/analysis-v1.json")
