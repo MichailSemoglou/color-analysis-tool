@@ -87,7 +87,9 @@ include = [
     "/CHANGELOG.md",
     "/MIGRATION.md",
     "/REFERENCES.md",
-    "/CITATION.cff"
+    "/CITATION.cff",
+    "/Dockerfile",
+    "/requirements.lock"
 ]
 
 [tool.hatch.build.targets.wheel]
