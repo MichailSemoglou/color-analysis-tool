@@ -4,7 +4,8 @@
 the European Color Initiative. It is built on the FOGRA39 characterization
 data set, which represents commercial offset printing on gloss or matte
 coated paper according to ISO 12647-2:2004/Amd 1, and is the default
-destination profile for `ColorConverter.rgb_to_cmyk(method="icc")`.
+destination profile for `ColorConverter.rgb_to_cmyk(method="icc")`. It is
+also the assumed source profile for untagged CMYK input images.
 
 ## Source
 

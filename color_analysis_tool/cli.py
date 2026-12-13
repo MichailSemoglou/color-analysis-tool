@@ -8,7 +8,8 @@ Usage:
                    [-c COLORS] [-f {txt,json,css}]
                    [--extractor {perceptual,legacy}]
                    [--harmony-engine {oklch,hsv_legacy}]
-                   [--cmyk-profile PATH] [--cmyk-method {icc,device_naive}]
+                   [--input-profile PATH] [--cmyk-profile PATH]
+                   [--cmyk-method {icc,device_naive}]
                    input output
 
 Examples:
@@ -108,6 +109,16 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         ),
     )
     parser.add_argument(
+        "--input-profile",
+        metavar="PATH",
+        default=None,
+        dest="input_profile",
+        help=(
+            "Path to a source ICC profile; overrides an embedded profile "
+            "(untagged CMYK defaults to FOGRA39, other images to sRGB)"
+        ),
+    )
+    parser.add_argument(
         "--cmyk-profile",
         metavar="PATH",
         default=None,
@@ -156,6 +167,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
                 harmony_engine=args.harmony_engine,
                 cmyk_profile=args.cmyk_profile,
                 cmyk_method=args.cmyk_method,
+                input_profile=args.input_profile,
             )
             if image_info:
                 analyzer.save_analysis(
@@ -180,6 +192,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
                 harmony_engine=args.harmony_engine,
                 cmyk_profile=args.cmyk_profile,
                 cmyk_method=args.cmyk_method,
+                input_profile=args.input_profile,
             )
             logger.info("Batch processing complete!")
         else:

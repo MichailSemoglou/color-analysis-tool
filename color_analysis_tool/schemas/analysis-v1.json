@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MichailSemoglou/color-analysis-tool/main/color_analysis_tool/schemas/analysis-v1.json",
+  "title": "Color Analysis Tool analysis result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "software_version",
+    "filename",
+    "dimensions",
+    "format",
+    "sorted_by",
+    "cmyk_profile",
+    "input_profile",
+    "dominant_color",
+    "colors"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "software_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "filename": {
+      "type": "string"
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "format": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sorted_by": {
+      "enum": ["frequency", "hue", "saturation", "brightness"]
+    },
+    "cmyk_profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "input_profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dominant_color": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/rgb"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "colors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/color"
+      }
+    },
+    "truncated_from": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "$defs": {
+    "rgb": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rgbList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rgb"
+      }
+    },
+    "contrastAgainst": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ratio", "aa", "aaa"],
+      "properties": {
+        "ratio": {
+          "type": "number",
+          "minimum": 0
+        },
+        "aa": {
+          "type": "boolean"
+        },
+        "aaa": {
+          "type": "boolean"
+        }
+      }
+    },
+    "contrastReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on_white", "on_black", "vs_dominant"],
+      "properties": {
+        "on_white": {
+          "$ref": "#/$defs/contrastAgainst"
+        },
+        "on_black": {
+          "$ref": "#/$defs/contrastAgainst"
+        },
+        "vs_dominant": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/contrastAgainst"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "apca": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "on_white", "on_black"],
+      "properties": {
+        "status": {
+          "const": "experimental"
+        },
+        "on_white": {
+          "type": "number"
+        },
+        "on_black": {
+          "type": "number"
+        }
+      }
+    },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rgb",
+        "hex",
+        "cmyk",
+        "weight",
+        "oklch",
+        "wcag",
+        "apca",
+        "harmonies"
+      ],
+      "properties": {
+        "rgb": {
+          "$ref": "#/$defs/rgb"
+        },
+        "hex": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$"
+        },
+        "cmyk": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "oklch": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 360
+            }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "wcag": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/contrastReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apca": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/apca"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harmonies": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["complementary", "analogous", "triadic", "tetradic"]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/rgbList"
+          }
+        }
+      }
+    }
+  }
+}

@@ -17,6 +17,7 @@ from .color_spaces.converter import (
     ColorConverter,
 )
 from .color_spaces.core import RGB
+from .color_spaces.ingestion import InputProfileError, convert_image_to_srgb
 from .extractors import clustering
 from .extractors.pixels import (
     _count_visible_rgb,
@@ -116,6 +117,8 @@ class ImageInfo:
         dominant_color: RGB values of the highest-weight color
         cmyk_profile: Display name of the ICC profile behind the CMYK
             values; defaults to the bundled FOGRA39 profile name
+        input_profile: Display name of the source ICC profile used during
+            ingestion; defaults to the assumed sRGB working space
     """
 
     filename: str
@@ -124,6 +127,7 @@ class ImageInfo:
     colors: List[ColorInfo]
     dominant_color: Optional[RGB] = None
     cmyk_profile: str = DEFAULT_CMYK_PROFILE_NAME
+    input_profile: str = "sRGB"
 
 
 class ImageAnalyzer:
@@ -153,6 +157,7 @@ class ImageAnalyzer:
         harmony_engine: str = "oklch",
         cmyk_profile: Optional[Union[str, Path]] = None,
         cmyk_method: str = "icc",
+        input_profile: Optional[Union[str, Path]] = None,
     ) -> Optional[ImageInfo]:
         """Analyze colors in an image file.
 
@@ -179,6 +184,9 @@ class ImageAnalyzer:
                 profile (ISO Coated v2).
             cmyk_method: CMYK conversion method passed to ColorConverter:
                 'icc' (default) or 'device_naive' (the v1 formula).
+            input_profile: Optional path to a source ICC profile. It overrides
+                an embedded profile. Untagged CMYK images use the bundled
+                FOGRA39 profile; other untagged images are assumed to be sRGB.
 
         Returns:
             ImageInfo object containing analysis results, or None if analysis
@@ -192,7 +200,10 @@ class ImageAnalyzer:
                 extractor is not 'perceptual' or 'legacy', if
                 harmony_engine is not 'oklch' or 'hsv_legacy', or if
                 cmyk_method is not 'icc' or 'device_naive'.
-            OSError: If a custom cmyk_profile path cannot be opened.
+            OSError: If a custom cmyk_profile or input_profile path cannot
+                be opened.
+            RuntimeError: If managed ingestion requires unavailable LittleCMS
+                support.
         """
         if sort_by not in VALID_SORT_OPTIONS:
             raise ValueError(f"sort_by must be one of {VALID_SORT_OPTIONS}, got {sort_by!r}")
@@ -224,8 +235,10 @@ class ImageAnalyzer:
             with Image.open(file_path) as img:
                 original_format = img.format or "UNKNOWN"
                 dimensions = img.size
-                image = img.convert("RGBA")
+                image, input_profile_name = convert_image_to_srgb(img, input_profile)
 
+        except InputProfileError:
+            raise
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             logger.error(f"Error opening {file_path}: {exc}")
             return None
@@ -338,6 +351,7 @@ class ImageAnalyzer:
             colors=colors,
             dominant_color=dominant_color,
             cmyk_profile=(Path(cmyk_profile).name if cmyk_profile else DEFAULT_CMYK_PROFILE_NAME),
+            input_profile=input_profile_name,
         )
 
     def save_analysis(
@@ -386,6 +400,7 @@ class ImageAnalyzer:
         harmony_engine: str = "oklch",
         cmyk_profile: Optional[Union[str, Path]] = None,
         cmyk_method: str = "icc",
+        input_profile: Optional[Union[str, Path]] = None,
     ) -> None:
         """Process all supported images in a directory recursively.
 
@@ -401,6 +416,8 @@ class ImageAnalyzer:
             harmony_engine: Harmony engine, as in analyze_image.
             cmyk_profile: Optional path to a custom CMYK ICC profile.
             cmyk_method: CMYK conversion method, as in analyze_image.
+            input_profile: Optional source ICC profile applied to every image,
+                as in analyze_image.
         """
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
@@ -417,6 +434,7 @@ class ImageAnalyzer:
                     harmony_engine=harmony_engine,
                     cmyk_profile=cmyk_profile,
                     cmyk_method=cmyk_method,
+                    input_profile=input_profile,
                 )
                 if image_info:
                     try:

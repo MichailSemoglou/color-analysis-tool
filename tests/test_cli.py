@@ -13,7 +13,7 @@ from PIL import Image
 from color_analysis_tool.analyzer import ImageAnalyzer
 from color_analysis_tool.cli import main
 
-from .helpers import bundled_profile_path
+from .helpers import bundled_profile_path, srgb_profile_bytes
 
 
 @pytest.fixture
@@ -260,6 +260,22 @@ class TestEngineFlags:
         data = json.loads((out / "red.png_analysis.json").read_text())
         # The OkLCh complement of red is not the HSV cyan
         assert data["colors"][0]["harmonies"]["complementary"] != [[0, 255, 255]]
+
+    def test_input_profile_flag(self, monkeypatch, red_image, tmp_path):
+        profile = tmp_path / "working-srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        out = tmp_path / "out"
+        run_cli(
+            monkeypatch,
+            red_image,
+            out,
+            "-f",
+            "json",
+            "--input-profile",
+            profile,
+        )
+        data = json.loads((out / "red.png_analysis.json").read_text())
+        assert data["input_profile"] == "working-srgb.icc"
 
     def test_cmyk_profile_flag(self, monkeypatch, red_image, tmp_path):
         out = tmp_path / "out"

@@ -6,6 +6,7 @@ space conversions (RGB, HEX, CMYK, OKLab, OkLCh).
 
 Features:
 - Perceptual palette extraction: deterministic k-means++ in OKLab
+- Color-managed ingestion with embedded and explicit ICC input profiles
 - Single image and batch processing capabilities
 - Dominant color detection
 - Color harmony calculations in OkLCh (complementary, analogous,
