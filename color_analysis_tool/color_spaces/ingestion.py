@@ -29,7 +29,10 @@ class InputProfileError(OSError):
 
 def _clean_profile_name(name: str) -> str:
     """Return a single-line printable profile name for reports."""
-    return " ".join("".join(char for char in name if char.isprintable()).split())
+    return (
+        " ".join("".join(char for char in name if char.isprintable()).split())
+        or "Unnamed ICC profile"
+    )
 
 
 def convert_image_to_srgb(
@@ -65,12 +68,15 @@ def convert_image_to_srgb(
     if input_profile is not None:
         try:
             source_profile = ImageCms.ImageCmsProfile(str(input_profile))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, ImageCms.PyCMSError) as exc:
             raise InputProfileError(f"cannot open profile: {input_profile}") from exc
         profile_name = _clean_profile_name(Path(input_profile).name)
     elif embedded_profile:
-        source_profile = ImageCms.ImageCmsProfile(io.BytesIO(embedded_profile))
-        profile_name = _clean_profile_name(ImageCms.getProfileName(source_profile))
+        try:
+            source_profile = ImageCms.ImageCmsProfile(io.BytesIO(embedded_profile))
+            profile_name = _clean_profile_name(ImageCms.getProfileName(source_profile))
+        except ImageCms.PyCMSError as exc:
+            raise ValueError(f"Cannot read embedded ICC profile: {exc}") from exc
     else:
         profile_data = (
             importlib_resources.files("color_analysis_tool")
@@ -85,14 +91,17 @@ def convert_image_to_srgb(
     if source_mode not in {"RGB", "CMYK", "L", "LAB"}:
         source_mode = "RGB"
     source = image if image.mode == source_mode else image.convert(source_mode)
-    converted = cast(
-        Image.Image,
-        ImageCms.profileToProfile(
-            source,
-            source_profile,
-            ImageCms.createProfile("sRGB"),
-            outputMode="RGB",
-        ),
-    )
+    try:
+        converted = cast(
+            Image.Image,
+            ImageCms.profileToProfile(
+                source,
+                source_profile,
+                ImageCms.createProfile("sRGB"),
+                outputMode="RGB",
+            ),
+        )
+    except ImageCms.PyCMSError as exc:
+        raise ValueError(f"Cannot transform image to sRGB: {exc}") from exc
     converted.putalpha(image.convert("RGBA").getchannel("A"))
     return converted, profile_name

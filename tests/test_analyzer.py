@@ -685,6 +685,19 @@ class TestInputProfiles:
         Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=b"invalid profile")
         assert analyzer.analyze_image(path) is None
 
+    def test_embedded_pycms_error_returns_none(self, analyzer, tmp_path, monkeypatch):
+        path = tmp_path / "embedded-profile.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=srgb_profile_bytes())
+
+        def raise_profile_error(_):
+            raise ImageCms.PyCMSError("invalid profile")
+
+        monkeypatch.setattr(
+            "color_analysis_tool.color_spaces.ingestion.ImageCms.ImageCmsProfile",
+            raise_profile_error,
+        )
+        assert analyzer.analyze_image(path) is None
+
     def test_missing_explicit_profile_raises(self, analyzer, red_image, tmp_path):
         with pytest.raises(OSError, match="cannot open profile"):
             analyzer.analyze_image(red_image, input_profile=tmp_path / "missing.icc")
@@ -722,6 +735,45 @@ class TestInputProfiles:
         Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path)
         with pytest.raises(RuntimeError, match="LittleCMS"):
             analyzer.analyze_image(path)
+
+    def test_incompatible_explicit_profile_returns_none(self, analyzer, red_image):
+        result = analyzer.analyze_image(red_image, input_profile=bundled_profile_path())
+        assert result is None
+
+    def test_batch_continues_after_transform_failure(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        with open(bundled_profile_path(), "rb") as profile_file:
+            profile_data = profile_file.read()
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(
+            input_dir / "bad.tiff",
+            icc_profile=profile_data,
+        )
+        Image.new("RGB", (4, 4), (0, 255, 0)).save(input_dir / "good.png")
+        output_dir = tmp_path / "output"
+        analyzer.batch_process(input_dir, output_dir)
+        assert not (output_dir / "bad.tiff_analysis.txt").exists()
+        assert (output_dir / "good.png_analysis.txt").exists()
+
+    def test_invalid_explicit_profile_contents_raise(self, analyzer, red_image, tmp_path):
+        profile = tmp_path / "invalid.icc"
+        profile.write_bytes(b"invalid profile")
+        with pytest.raises(OSError, match="cannot open profile"):
+            analyzer.analyze_image(red_image, input_profile=profile)
+
+    def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, red_image, tmp_path):
+        profile = tmp_path / "   "
+        profile.write_bytes(srgb_profile_bytes())
+        result = analyzer.analyze_image(red_image, input_profile=profile)
+        assert result.input_profile == "Unnamed ICC profile"
+        analyzer.save_analysis(tmp_path, result, output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
 
     def test_input_profile_is_recorded_in_every_output(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
