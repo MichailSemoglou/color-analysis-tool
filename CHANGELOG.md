@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-14
+
+### Changed
+
+- Hue, saturation, and brightness sorting now use OkLCh hue, chroma, and lightness respectively; hue remains ascending, while saturation and brightness remain descending
+
 ## [3.1.0] - 2026-12-13
 
 ### Added
@@ -215,6 +221,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[3.2.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v2.0.1...v3.0.0

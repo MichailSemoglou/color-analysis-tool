@@ -589,23 +589,31 @@ def _make_two_color_image(path, top, bottom, size=10):
 
 class TestSortOrders:
     def test_sort_by_hue_ascending(self, analyzer, tmp_path):
-        # Green is encountered first, so most_common() lists it first;
-        # hue sorting must reorder red (0 deg) before green (120 deg)
-        path = _make_two_color_image(tmp_path / "hue.png", (0, 255, 0), (255, 0, 0))
+        # OkLCh hue puts the magenta-red (0.67 deg) before blue (264.05 deg);
+        # their HSV hues (330 and 240 deg) produce the opposite order
+        path = _make_two_color_image(tmp_path / "hue.png", (0, 0, 64), (128, 0, 64))
         result = analyzer.analyze_image(path, sort_by="hue")
-        assert [c.rgb for c in result.colors] == [(255, 0, 0), (0, 255, 0)]
+        assert [c.rgb for c in result.colors] == [(128, 0, 64), (0, 0, 64)]
+
+    def test_sort_by_hue_places_achromatic_colors_at_zero(self, analyzer, tmp_path):
+        path = _make_two_color_image(tmp_path / "hue_gray.png", (255, 0, 0), (255, 255, 255))
+        result = analyzer.analyze_image(path, sort_by="hue")
+        assert [c.rgb for c in result.colors] == [(255, 255, 255), (255, 0, 0)]
+        assert result.colors[0].oklch[2] == 0.0
 
     def test_sort_by_saturation_descending(self, analyzer, tmp_path):
-        # Gray (saturation 0) first, so saturation sorting must move red up
-        path = _make_two_color_image(tmp_path / "sat.png", (128, 128, 128), (255, 0, 0))
+        # OkLCh chroma puts light blue (0.1837) before dark red (0.0957);
+        # HSV saturation (0.498 and 1.0) produces the opposite order
+        path = _make_two_color_image(tmp_path / "sat.png", (64, 0, 0), (128, 128, 255))
         result = analyzer.analyze_image(path, sort_by="saturation")
-        assert [c.rgb for c in result.colors] == [(255, 0, 0), (128, 128, 128)]
+        assert [c.rgb for c in result.colors] == [(128, 128, 255), (64, 0, 0)]
 
     def test_sort_by_brightness_descending(self, analyzer, tmp_path):
-        # Black (brightness 0) first, so brightness sorting must move white up
-        path = _make_two_color_image(tmp_path / "bri.png", (0, 0, 0), (255, 255, 255))
+        # OkLCh lightness puts dark yellow (0.5807) before blue (0.3764);
+        # HSV value (0.502 and 0.784) produces the opposite order
+        path = _make_two_color_image(tmp_path / "bri.png", (128, 128, 0), (0, 0, 200))
         result = analyzer.analyze_image(path, sort_by="brightness")
-        assert [c.rgb for c in result.colors] == [(255, 255, 255), (0, 0, 0)]
+        assert [c.rgb for c in result.colors] == [(128, 128, 0), (0, 0, 200)]
 
     def test_dominant_color_independent_of_sort(self, analyzer, tmp_path):
         # Green wins by frequency (80%) even though red sorts first by hue

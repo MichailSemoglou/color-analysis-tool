@@ -1,6 +1,5 @@
 """Core image analysis pipeline and backward-compatible imports."""
 
-import colorsys
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,9 +162,10 @@ class ImageAnalyzer:
 
         Args:
             file_path: Path to the image file
-            sort_by: Sorting criterion for colors. One of:
-                'frequency' (default; sorts by weight), 'hue',
-                'saturation', 'brightness'
+            sort_by: Sorting criterion for colors. 'frequency' (default) sorts
+                by weight descending, 'hue' by OkLCh hue ascending,
+                'saturation' by OkLCh chroma descending, and 'brightness' by
+                OkLCh lightness descending. Achromatic colors have hue zero.
             max_colors: Palette size control. 'auto' (default) analyzes every
                 unique visible color when there are at most 256, and otherwise
                 reduces to a bounded 32-color palette. An integer N (1-256)
@@ -297,26 +297,18 @@ class ImageAnalyzer:
         # transparent pixels never count
         dominant_color: Optional[RGB] = entries[0][0] if entries else None
 
+        oklch_values = {rgb: color_spaces.rgb_to_oklch(rgb) for rgb, _ in entries}
+
         if sort_by == "hue":
             entries.sort(
-                key=lambda item: colorsys.rgb_to_hsv(
-                    item[0][0] / 255, item[0][1] / 255, item[0][2] / 255
-                )[0]
+                key=lambda item: (
+                    0.0 if item[0][0] == item[0][1] == item[0][2] else oklch_values[item[0]][2]
+                )
             )
         elif sort_by == "saturation":
-            entries.sort(
-                key=lambda item: colorsys.rgb_to_hsv(
-                    item[0][0] / 255, item[0][1] / 255, item[0][2] / 255
-                )[1],
-                reverse=True,
-            )
+            entries.sort(key=lambda item: oklch_values[item[0]][1], reverse=True)
         elif sort_by == "brightness":
-            entries.sort(
-                key=lambda item: colorsys.rgb_to_hsv(
-                    item[0][0] / 255, item[0][1] / 255, item[0][2] / 255
-                )[2],
-                reverse=True,
-            )
+            entries.sort(key=lambda item: oklch_values[item[0]][0], reverse=True)
 
         # One ICC transform for the whole palette, not one per color
         cmyk_values = ColorConverter.rgb_to_cmyk_batch(
@@ -338,7 +330,7 @@ class ImageAnalyzer:
                     hex=ColorConverter.rgb_to_hex(rgb),
                     cmyk=cmyk,
                     weight=weight,
-                    oklch=color_spaces.normalize_oklch(color_spaces.rgb_to_oklch(rgb)),
+                    oklch=color_spaces.normalize_oklch(oklch_values[rgb]),
                     harmonies=harmonies,
                     contrast=accessibility.contrast_report(rgb, dominant_color),
                 )
