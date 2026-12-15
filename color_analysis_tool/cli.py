@@ -9,8 +9,8 @@ Usage:
                    [--extractor {perceptual,legacy}]
                    [--harmony-engine {oklch,hsv_legacy}]
                    [--input-profile PATH] [--cmyk-profile PATH]
-                   [--cmyk-method {icc,device_naive}]
-                   input output
+                   [--cmyk-method {icc,device_naive}] [--verify-sources]
+                   [input] [output]
 
 Examples:
     color-analysis image.jpg output/
@@ -18,6 +18,7 @@ Examples:
     color-analysis image.jpg output/ -c 32 -f json
     color-analysis image.jpg output/ -c 32 -f css
     color-analysis image.jpg output/ --extractor legacy --harmony-engine hsv_legacy
+    color-analysis --verify-sources
 """
 
 import argparse
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Union
 
 from .analyzer import ImageAnalyzer
+from .verification import format_verification_report, verify_sources
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -47,12 +49,23 @@ Examples:
   color-analysis image.jpg output/ -f json          Output as JSON
   color-analysis images/ output/ -c 64 -f json -v   Full options
   color-analysis image.jpg output/ --extractor legacy   v1 extraction pipeline
+  color-analysis --verify-sources                Rerun reference checks
 
 For more information, visit: https://github.com/MichailSemoglou/color-analysis-tool
         """,
     )
-    parser.add_argument("input", help="Path to input file or directory", type=Path)
-    parser.add_argument("output", help="Path to output directory", type=Path)
+    parser.add_argument(
+        "input",
+        nargs="?",
+        help="Path to input file or directory (required unless --verify-sources is used)",
+        type=Path,
+    )
+    parser.add_argument(
+        "output",
+        nargs="?",
+        help="Path to output directory (required unless --verify-sources is used)",
+        type=Path,
+    )
     parser.add_argument(
         "-s",
         "--sort",
@@ -135,10 +148,31 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         dest="cmyk_method",
         help=("CMYK conversion method (default: icc). " "'device_naive' reproduces the v1 formula"),
     )
+    parser.add_argument(
+        "--verify-sources",
+        action="store_true",
+        help=(
+            "Rerun the published CIEDE2000, OKLab, WCAG 2.2, and APCA "
+            "reference checks and report the source versions used, then exit"
+        ),
+    )
     parser.add_argument("-v", "--verbose", help="Enable verbose logging", action="store_true")
     parser.add_argument("--version", action="version", version=f"%(prog)s {_get_version()}")
 
     args = parser.parse_args()
+
+    if args.verify_sources:
+        results = verify_sources()
+        print(format_verification_report(results))
+        if not all(result.ok for result in results):
+            sys.exit(1)
+        return
+
+    missing = [
+        name for name, value in (("input", args.input), ("output", args.output)) if value is None
+    ]
+    if missing:
+        parser.error(f"the following arguments are required: {', '.join(missing)}")
 
     if args.colors == "auto":
         colors: Union[int, str] = "auto"

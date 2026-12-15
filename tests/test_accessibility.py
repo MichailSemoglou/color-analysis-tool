@@ -10,26 +10,25 @@ from color_analysis_tool.accessibility import (
     contrast_report,
     wcag_contrast,
 )
+from color_analysis_tool.verification import APCA_REFERENCE_CASES, WCAG_CONTRAST_REFERENCES
 
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
 
 
 class TestWcagContrast:
-    def test_black_on_white_is_21(self):
-        assert wcag_contrast(BLACK, WHITE) == pytest.approx(21.0, abs=1e-9)
-
-    def test_identical_colors_is_1(self):
-        assert wcag_contrast((128, 128, 128), (128, 128, 128)) == pytest.approx(1.0)
+    @pytest.mark.parametrize(
+        "name,rgb1,rgb2,expected,tolerance",
+        WCAG_CONTRAST_REFERENCES,
+        ids=[case[0] for case in WCAG_CONTRAST_REFERENCES],
+    )
+    def test_reference_contrast_ratios(self, name, rgb1, rgb2, expected, tolerance):
+        assert wcag_contrast(rgb1, rgb2) == pytest.approx(expected, abs=tolerance)
 
     def test_symmetry(self):
         assert wcag_contrast((18, 52, 86), WHITE) == pytest.approx(
             wcag_contrast(WHITE, (18, 52, 86)), abs=1e-12
         )
-
-    def test_known_pair(self):
-        # #777777 on white is the classic 4.48:1 boundary case
-        assert wcag_contrast((119, 119, 119), WHITE) == pytest.approx(4.48, abs=0.01)
 
     def test_ratio_bounded(self):
         for rgb in [(255, 0, 0), (0, 255, 0), (18, 52, 86)]:
@@ -38,21 +37,13 @@ class TestWcagContrast:
 
 
 class TestApcaContrast:
-    def test_black_text_on_white(self):
-        # APCA-W3 reference polarity: dark on light is positive, ~106
-        lc = apca_contrast(BLACK, WHITE)
-        assert lc == pytest.approx(106.0, abs=1.0)
-
-    def test_white_text_on_black(self):
-        # Light on dark is negative, ~-108
-        lc = apca_contrast(WHITE, BLACK)
-        assert lc == pytest.approx(-107.9, abs=1.0)
-
-    def test_identical_colors_is_zero(self):
-        assert apca_contrast((128, 128, 128), (128, 128, 128)) == 0.0
-
-    def test_near_identical_colors_is_zero(self):
-        assert apca_contrast((200, 200, 200), (201, 200, 200)) == 0.0
+    @pytest.mark.parametrize(
+        "name,text,background,expected,tolerance",
+        APCA_REFERENCE_CASES,
+        ids=[case[0] for case in APCA_REFERENCE_CASES],
+    )
+    def test_reference_contrast_cases(self, name, text, background, expected, tolerance):
+        assert apca_contrast(text, background) == pytest.approx(expected, abs=tolerance)
 
     def test_polarity_flips_with_swap(self):
         dark_on_light = apca_contrast(BLACK, WHITE)
