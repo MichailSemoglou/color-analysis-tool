@@ -10,8 +10,10 @@ import json
 import pytest
 from PIL import Image
 
+from color_analysis_tool import cli
 from color_analysis_tool.analyzer import ImageAnalyzer
 from color_analysis_tool.cli import main
+from color_analysis_tool.verification import SourceVerification
 
 from .helpers import bundled_profile_path, srgb_profile_bytes
 
@@ -315,3 +317,40 @@ class TestEngineFlags:
         )
         assert (out / "a.png_analysis.txt").exists()
         assert (out / "b.png_analysis.txt").exists()
+
+
+# --- source verification ----------------------------------------------------
+
+
+class TestVerifySourcesFlag:
+    def test_verify_sources_flag(self, monkeypatch, capsys):
+        run_cli(monkeypatch, "--verify-sources")
+        output = capsys.readouterr().out
+        assert "Source verification" in output
+        assert "Sharma, Wu, and Dalal (2005)" in output
+        assert "All reference checks passed." in output
+
+    def test_verify_sources_failure_exits_1(self, monkeypatch, capsys):
+        failed = (
+            SourceVerification(
+                method="CIEDE2000 pairs",
+                source="test source",
+                total=1,
+                failures=("pair 1: expected 2.0, got 1.0",),
+            ),
+        )
+        monkeypatch.setattr(cli, "verify_sources", lambda: failed)
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, "--verify-sources")
+        assert exc_info.value.code == 1
+        assert "FAIL pair 1: expected 2.0, got 1.0" in capsys.readouterr().out
+
+    def test_missing_arguments_rejected(self, monkeypatch):
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch)
+        assert exc_info.value.code == 2
+
+    def test_missing_output_rejected(self, monkeypatch, red_image):
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, red_image)
+        assert exc_info.value.code == 2

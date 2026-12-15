@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-15
+
+### Added
+
+- `--verify-sources` reruns the published CIEDE2000, OKLab, WCAG 2.2, and APCA-W3 reference checks on demand, reports the source versions used, and exits with status 1 when a check fails
+- Pure-Python CAM16 and CAM16-UCS (Li et al. 2017) with explicit viewing conditions, cross-checked against `colour-science`, plus a shared distance-metric interface for CIEDE2000 and CAM16-UCS in `color_spaces`
+- `extract_palette` and near-duplicate cluster merging accept `distance="ciede2000"` (default) or `distance="cam16_ucs"`
+
 ## [3.2.0] - 2026-12-14
 
 ### Changed
@@ -221,6 +229,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[3.3.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.0...v3.0.1

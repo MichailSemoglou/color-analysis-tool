@@ -150,6 +150,46 @@ class TestMergeNearDuplicates:
         assert len(centroids) == 2
         assert sorted(counts, reverse=True) == [100, 60]
 
+    def test_default_distance_matches_explicit_ciede2000(self):
+        centroids = [
+            rgb_to_oklab((255, 0, 0)),
+            rgb_to_oklab((254, 2, 2)),
+            rgb_to_oklab((0, 0, 255)),
+        ]
+        counts = [100, 50, 100]
+        assert _merge_near_duplicates(centroids, counts) == _merge_near_duplicates(
+            centroids, counts, distance="ciede2000"
+        )
+
+    def test_cam16_ucs_distance_merges_close_colors(self):
+        red = rgb_to_oklab((255, 0, 0))
+        near_red = rgb_to_oklab((254, 2, 2))
+        blue = rgb_to_oklab((0, 0, 255))
+        centroids, counts = _merge_near_duplicates(
+            [red, near_red, blue], [100, 50, 100], distance="cam16_ucs"
+        )
+        assert len(centroids) == 2
+        assert sorted(counts, reverse=True) == [150, 100]
+
+    def test_distance_metric_changes_merge_decision(self):
+        # CIEDE2000 is 1.67 (below 2.2), CAM16-UCS is 2.27 (above 2.2)
+        green = rgb_to_oklab((0, 255, 0))
+        near_green = rgb_to_oklab((0, 247, 0))
+        ciede_centroids, ciede_counts = _merge_near_duplicates(
+            [green, near_green], [100, 100], distance="ciede2000"
+        )
+        assert len(ciede_centroids) == 1
+        assert ciede_counts == [200]
+        cam_centroids, cam_counts = _merge_near_duplicates(
+            [green, near_green], [100, 100], distance="cam16_ucs"
+        )
+        assert len(cam_centroids) == 2
+        assert cam_counts == [100, 100]
+
+    def test_unknown_distance_raises(self):
+        with pytest.raises(ValueError, match="distance must be one of"):
+            _merge_near_duplicates([rgb_to_oklab((255, 0, 0))], [1], distance="unknown")
+
 
 class TestDegenerateClusteringPaths:
     """Failure-mode branches that valid images almost never reach."""
@@ -235,3 +275,47 @@ class TestExtractPaletteGamutMapping:
         lab_b = rgb_to_oklab((255, 0, 54))
         centroid = tuple((x + y) / 2 for x, y in zip(lab_a, lab_b))
         assert clusters[0].rgb == oklab_to_rgb(centroid)
+
+
+class TestExtractPaletteDistanceOption:
+    def test_default_distance_matches_explicit_ciede2000(self):
+        counts = {(255, 0, 0): 10, (0, 255, 0): 70, (0, 0, 255): 20}
+        assert extract_palette(counts, k=3) == extract_palette(counts, k=3, distance="ciede2000")
+
+    def test_cam16_ucs_option_on_exact_path(self):
+        counts = {(255, 0, 0): 50, (0, 0, 255): 50}
+        clusters = extract_palette(counts, k=8, distance="cam16_ucs")
+        assert sorted(c.rgb for c in clusters) == [(0, 0, 255), (255, 0, 0)]
+        assert all(c.weight == 50.0 for c in clusters)
+
+    def test_cam16_ucs_option_on_clustering_path(self):
+        counts = _spread_colors(300)
+        first = extract_palette(counts, k=4, distance="cam16_ucs")
+        second = extract_palette(counts, k=4, distance="cam16_ucs")
+        assert first == second
+        assert 1 <= len(first) <= 4
+        assert sum(c.weight for c in first) == pytest.approx(100.0, abs=0.5)
+
+    def test_cam16_ucs_merges_near_duplicate_clusters(self):
+        # Five unique near-red colors with k=2: k-means yields two centroids
+        # 0.27 CAM16-UCS units apart, below MERGE_DELTA_E, so the clustering
+        # path returns one merged cluster instead of two.
+        counts = {
+            (255, 0, 0): 100,
+            (254, 2, 2): 80,
+            (255, 1, 1): 60,
+            (254, 1, 2): 40,
+            (253, 2, 1): 20,
+        }
+        clusters = extract_palette(counts, k=2, distance="cam16_ucs")
+        assert len(clusters) == 1
+        assert clusters[0].weight == 100.0
+
+    @pytest.mark.parametrize(
+        "counts,k",
+        [({}, 4), ({(255, 0, 0): 1}, 4), (_spread_colors(20), 4)],
+        ids=["empty", "exact", "clustering"],
+    )
+    def test_unknown_distance_raises_on_every_path(self, counts, k):
+        with pytest.raises(ValueError, match="distance must be one of"):
+            extract_palette(counts, k=k, distance="ciede76")

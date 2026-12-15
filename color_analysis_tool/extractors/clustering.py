@@ -11,9 +11,10 @@ suitable for reproducible research:
 - Coverage-weighted: cluster weights are the exact share of visible
   pixels assigned to each cluster, computed over every unique color,
   not over the subsample used for fitting.
-- Perceptually deduplicated: clusters closer than CIEDE2000
-  MERGE_DELTA_E are merged, per the just-noticeable-difference
-  literature (Mahy et al. 1994; CIE 142-2001).
+- Perceptually deduplicated: clusters closer than MERGE_DELTA_E in
+  the selected distance metric (CIEDE2000 by default, or CAM16-UCS)
+  are merged, per the just-noticeable-difference literature (Mahy et
+  al. 1994; CIE 142-2001).
 
 Reference:
 - Arthur, D., & Vassilvitskii, S. (2007). k-means++: The advantages of
@@ -33,12 +34,11 @@ from typing import Dict, List, Tuple
 from ..color_spaces.core import (
     RGB,
     OKLab,
-    delta_e_ciede2000,
     gamut_map_oklch,
-    oklab_to_lab,
     oklab_to_oklch,
     rgb_to_oklab,
 )
+from ..color_spaces.distance import DEFAULT_DISTANCE, get_distance_metric
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +55,9 @@ MAX_ITERATIONS = 20
 # Centroid movement below which iteration stops
 CONVERGENCE_TOLERANCE = 1e-6
 
-# Near-duplicate merge threshold in CIEDE2000 units, roughly one
-# just-noticeable difference for uniform patches (Mahy et al. 1994)
+# Near-duplicate merge threshold in the active distance metric's units,
+# roughly one just-noticeable difference for uniform patches in
+# CIEDE2000 (Mahy et al. 1994)
 MERGE_DELTA_E = 2.2
 
 
@@ -195,22 +196,28 @@ def _assign_all(
 
 
 def _merge_near_duplicates(
-    centroids: List[OKLab], counts: List[int]
+    centroids: List[OKLab], counts: List[int], distance: str = DEFAULT_DISTANCE
 ) -> Tuple[List[OKLab], List[int]]:
-    """Greedily merge clusters closer than MERGE_DELTA_E in CIEDE2000.
+    """Greedily merge clusters closer than MERGE_DELTA_E in a metric.
 
     The heavier cluster absorbs the lighter one; the merged centroid is
     the count-weighted mean in OKLab. Repeats until no pair is below the
     threshold.
+
+    Args:
+        centroids: Cluster centroids in OKLab.
+        counts: Pixel counts matching centroids.
+        distance: Distance metric identifier, "ciede2000" or "cam16_ucs".
     """
+    metric = get_distance_metric(distance)
     centroids = list(centroids)
     counts = list(counts)
     while True:
-        labs = [oklab_to_lab(c) for c in centroids]
+        coordinates = [metric.from_oklab(c) for c in centroids]
         merged = False
         for i in range(len(centroids)):
             for j in range(i + 1, len(centroids)):
-                if delta_e_ciede2000(labs[i], labs[j]) < MERGE_DELTA_E:
+                if metric.delta(coordinates[i], coordinates[j]) < MERGE_DELTA_E:
                     keep, drop = (i, j) if counts[i] >= counts[j] else (j, i)
                     total = counts[keep] + counts[drop]
                     centroids[keep] = tuple(
@@ -239,7 +246,12 @@ def _centroid_to_rgb(centroid: OKLab) -> RGB:
     return gamut_map_oklch(oklab_to_oklch(centroid))
 
 
-def extract_palette(counts: Dict[RGB, int], k: int, seed: int = KMEANS_SEED) -> List[Cluster]:
+def extract_palette(
+    counts: Dict[RGB, int],
+    k: int,
+    seed: int = KMEANS_SEED,
+    distance: str = DEFAULT_DISTANCE,
+) -> List[Cluster]:
     """Cluster unique visible colors into a perceptual palette.
 
     Args:
@@ -247,6 +259,8 @@ def extract_palette(counts: Dict[RGB, int], k: int, seed: int = KMEANS_SEED) -> 
             by _count_visible_rgb (transparent pixels already excluded)
         k: Maximum number of clusters; merging may yield fewer
         seed: Seed for the subsample draw and k-means++ initialization
+        distance: Distance metric for merging near-duplicate clusters,
+            "ciede2000" (default) or "cam16_ucs"
 
     Returns:
         Clusters sorted by weight descending, heaviest first. Weights are
@@ -254,10 +268,12 @@ def extract_palette(counts: Dict[RGB, int], k: int, seed: int = KMEANS_SEED) -> 
         to rounding). An empty counts mapping yields an empty list.
 
     Raises:
-        ValueError: If k is less than 1.
+        ValueError: If k is less than 1 or distance is not a supported
+            metric.
     """
     if k < 1:
         raise ValueError(f"k must be at least 1, got {k!r}")
+    get_distance_metric(distance)
 
     items = sorted(counts.items())
     total = sum(counts.values())
@@ -284,7 +300,7 @@ def extract_palette(counts: Dict[RGB, int], k: int, seed: int = KMEANS_SEED) -> 
     # and recompute centroids over the full assignment
     centroids, exact_counts = _assign_all(items, centroids)
 
-    centroids, exact_counts = _merge_near_duplicates(centroids, exact_counts)
+    centroids, exact_counts = _merge_near_duplicates(centroids, exact_counts, distance)
 
     clusters = [
         Cluster(rgb=_centroid_to_rgb(centroid), weight=round(100 * count / total, 2))

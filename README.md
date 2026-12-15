@@ -9,7 +9,7 @@
 
 A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OkLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
 
-v3.2.0 · released December 2026 · MIT
+v3.3.0 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -30,11 +30,12 @@ color-analysis-tool is a research instrument for computational color science. Th
 
 ## Features
 
-- **Perceptual Palette Extraction**: Deterministic k-means++ clustering in OKLab with coverage weights and near-duplicate merging at CIEDE2000 2.2; the v1 exact-counting pipeline remains available via `--extractor legacy`
+- **Perceptual Palette Extraction**: Deterministic k-means++ clustering in OKLab with coverage weights and near-duplicate merging at CIEDE2000 2.2; the library API also accepts `distance="cam16_ucs"`, and the v1 exact-counting pipeline remains available via `--extractor legacy`
 - **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, and OkLCh color formats
 - **Perceptual Color Harmony**: Complementary, analogous, triadic, and tetradic harmonies by OkLCh hue rotation with CSS Color 4 gamut mapping; v1 HSV harmonies via `--harmony-engine hsv_legacy`
 - **Accessibility Report**: WCAG 2.2 contrast ratios (AA/AAA) against white, black, and the dominant color, plus experimental APCA Lc values, in text, JSON, and token outputs; the CSS custom-properties file carries the white and black ratios
 - **Color-Managed Ingestion**: Embedded and explicit ICC input profiles transformed to sRGB before analysis, with FOGRA39 decoding for untagged CMYK images and source-profile provenance in every output
+- **On-Demand Source Verification**: `--verify-sources` reruns the published CIEDE2000, OKLab, WCAG 2.2, and APCA-W3 reference checks and reports the source versions used
 - **Print-Ready CMYK**: ICC-based conversion through the bundled FOGRA39 profile (ISO Coated v2); custom profiles via `--cmyk-profile`; the v1 formula remains as `device_naive`
 - **Color Sorting Options**: `frequency` sorts by weight, `hue` by OkLCh hue, `saturation` by OkLCh chroma, and `brightness` by OkLCh lightness
 - **Automatic Palette Sizing**: Bounded palettes out of the box: high-color images are reduced to 32 colors automatically; use `--colors N` for explicit control or `--colors 0` to disable
@@ -86,8 +87,8 @@ pip install -e ".[dev]"
 The Dockerfile uses Python 3.13 and the resolved runtime versions in `requirements.lock`.
 
 ```bash
-docker build -t color-analysis-tool:3.2.0 .
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:3.2.0 /data/photo.jpg /data/output --format json
+docker build -t color-analysis-tool:3.3.0 .
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:3.3.0 /data/photo.jpg /data/output --format json
 ```
 
 The mount makes the current directory available as `/data`; input and output paths in the command refer to that mount.
@@ -139,6 +140,9 @@ color-analysis path/to/image/directory output/directory -c 32 -f css
 
 # Override the embedded input profile or characterize an untagged scan
 color-analysis scan.tiff output/directory --input-profile path/to/source.icc
+
+# Rerun the published reference checks and report the source versions used
+color-analysis --verify-sources
 
 # Show version
 color-analysis --version
@@ -204,6 +208,18 @@ for color in image_info.colors[:10]:  # Top 10 colors
 cmyk = ColorConverter.rgb_to_cmyk(255, 128, 64)  # ICC, FOGRA39
 oklch = ColorConverter.rgb_to_oklch((255, 128, 64))
 harmonies = ColorHarmony.find_harmonies((255, 128, 64))
+
+# Compare colors with CIEDE2000 (default) or CAM16-UCS under declared viewing conditions
+from color_analysis_tool.color_spaces import color_distance, rgb_to_cam16_ucs
+from color_analysis_tool.extractors.clustering import extract_palette
+
+ciede2000 = color_distance((0, 255, 0), (0, 247, 0))
+cam16_ucs = color_distance((0, 255, 0), (0, 247, 0), distance='cam16_ucs')
+coords = rgb_to_cam16_ucs((42, 157, 143))  # sRGB viewing preset
+
+# Merge near-duplicate clusters with CAM16-UCS instead of CIEDE2000
+counts = {(0, 255, 0): 100, (0, 247, 0): 100, (0, 0, 255): 1, (255, 0, 0): 1, (0, 255, 255): 1}
+clusters = extract_palette(counts, k=4, distance='cam16_ucs')
 ```
 
 ### Example Output
@@ -265,7 +281,7 @@ Color #2:
 ```json
 {
   "schema_version": "1.0",
-  "software_version": "3.2.0",
+  "software_version": "3.3.0",
   "filename": "example.png",
   "dimensions": { "width": 100, "height": 100 },
   "format": "PNG",
@@ -442,10 +458,9 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {3.2.0},
+  version      = {3.3.0},
   year         = {2026},
-  url          = {https://github.com/MichailSemoglou/color-analysis-tool},
-  doi          = {10.5281/zenodo.25195994}
+  url          = {https://github.com/MichailSemoglou/color-analysis-tool}
 }
 ```
 
