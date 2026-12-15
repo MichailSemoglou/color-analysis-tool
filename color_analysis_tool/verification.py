@@ -77,8 +77,7 @@ SHARMA_CIEDE2000_PAIRS: Tuple[Tuple[LAB, LAB, float], ...] = (
 SHARMA_TOLERANCE = 1e-4
 
 # Ottosson (2020; matrices revised 2021-01-25): (name, rgb, expected OKLab,
-# per-component tolerances). The blue a reference needs the wider tolerance
-# carried by the test suite.
+# per-component tolerances).
 OTOSSON_OKLAB_REFERENCES: Tuple[
     Tuple[str, RGB, Tuple[float, float, float], Tuple[float, float, float]], ...
 ] = (
@@ -87,8 +86,8 @@ OTOSSON_OKLAB_REFERENCES: Tuple[
     (
         "blue",
         (0, 0, 255),
-        (0.4520137184, -0.0324487948, -0.3115281477),
-        (1e-6, 1e-3, 1e-6),
+        (0.4520137184, -0.0324569842, -0.3115281477),
+        (1e-6, 1e-6, 1e-6),
     ),
     ("white", (255, 255, 255), (1.0, 0.0, 0.0), (1e-6, 1e-6, 1e-6)),
     ("black", (0, 0, 0), (0.0, 0.0, 0.0), (1e-12, 1e-12, 1e-12)),
