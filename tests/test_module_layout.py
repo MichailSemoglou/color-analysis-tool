@@ -5,7 +5,7 @@ from color_analysis_tool import color_spaces
 from color_analysis_tool import exporters as legacy_exporters
 from color_analysis_tool.analyzer import ColorConverter as AnalyzerColorConverter
 from color_analysis_tool.analyzer import ColorHarmony as AnalyzerColorHarmony
-from color_analysis_tool.color_spaces import core
+from color_analysis_tool.color_spaces import cam16, core, distance
 from color_analysis_tool.color_spaces.converter import ColorConverter
 from color_analysis_tool.extractors import clustering
 from color_analysis_tool.harmonics import ColorHarmony
@@ -15,6 +15,13 @@ from color_analysis_tool.io import exporters
 def test_color_spaces_package_preserves_core_exports():
     assert color_spaces.rgb_to_oklab is core.rgb_to_oklab
     assert color_spaces.gamut_map_oklch is core.gamut_map_oklch
+
+
+def test_color_spaces_package_preserves_cam16_and_distance_exports():
+    assert color_spaces.xyz_to_cam16 is cam16.xyz_to_cam16
+    assert color_spaces.rgb_to_cam16_ucs is cam16.rgb_to_cam16_ucs
+    assert color_spaces.get_distance_metric is distance.get_distance_metric
+    assert color_spaces.color_distance is distance.color_distance
 
 
 def test_converter_and_harmony_paths_share_implementations():
