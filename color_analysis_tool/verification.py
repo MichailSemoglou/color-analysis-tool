@@ -17,6 +17,7 @@ References:
         https://github.com/Myndex/apca-w3
 """
 
+import math
 from dataclasses import dataclass
 from typing import List, Sequence, Tuple
 
@@ -148,7 +149,7 @@ def _check_ciede2000() -> List[str]:
     failures: List[str] = []
     for index, (lab1, lab2, expected) in enumerate(SHARMA_CIEDE2000_PAIRS, start=1):
         actual = delta_e_ciede2000(lab1, lab2)
-        if abs(actual - expected) > SHARMA_TOLERANCE:
+        if not math.isfinite(actual) or abs(actual - expected) > SHARMA_TOLERANCE:
             failures.append(f"pair {index}: expected {expected}, got {actual:.4f}")
     return failures
 
@@ -159,7 +160,7 @@ def _check_oklab() -> List[str]:
     for name, rgb, expected, tolerances in OTOSSON_OKLAB_REFERENCES:
         actual = rgb_to_oklab(rgb)
         if any(
-            abs(got - want) > tolerance
+            not math.isfinite(got) or abs(got - want) > tolerance
             for got, want, tolerance in zip(actual, expected, tolerances)
         ):
             failures.append(f"{name}: expected {expected}, got {actual}")
@@ -171,11 +172,11 @@ def _check_wcag() -> List[str]:
     failures: List[str] = []
     for name, rgb, expected, tolerance in WCAG_LUMINANCE_REFERENCES:
         actual = relative_luminance(rgb)
-        if abs(actual - expected) > tolerance:
+        if not math.isfinite(actual) or abs(actual - expected) > tolerance:
             failures.append(f"relative luminance of {name}: expected {expected}, got {actual}")
     for name, rgb1, rgb2, expected, tolerance in WCAG_CONTRAST_REFERENCES:
         actual = wcag_contrast(rgb1, rgb2)
-        if abs(actual - expected) > tolerance:
+        if not math.isfinite(actual) or abs(actual - expected) > tolerance:
             failures.append(f"contrast of {name}: expected {expected}, got {actual}")
     return failures
 
@@ -185,7 +186,7 @@ def _check_apca() -> List[str]:
     failures: List[str] = []
     for name, text, background, expected, tolerance in APCA_REFERENCE_CASES:
         actual = apca_contrast(text, background)
-        if abs(actual - expected) > tolerance:
+        if not math.isfinite(actual) or abs(actual - expected) > tolerance:
             failures.append(f"APCA Lc of {name}: expected {expected}, got {actual}")
     return failures
 

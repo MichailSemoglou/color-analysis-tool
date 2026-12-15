@@ -58,6 +58,41 @@ class TestVerifySources:
         assert result.ok is False
         assert len(result.failures) == 2
 
+    def test_rejects_nan_ciede2000_result(self, monkeypatch):
+        monkeypatch.setattr(verification, "delta_e_ciede2000", lambda lab1, lab2: float("nan"))
+        result = verify_sources()[0]
+        assert result.ok is False
+        assert result.passed == 0
+        assert len(result.failures) == result.total
+        assert "pair 1" in result.failures[0]
+
+    def test_rejects_nan_oklab_result(self, monkeypatch):
+        monkeypatch.setattr(verification, "rgb_to_oklab", lambda rgb: (float("nan"), 0.0, 0.0))
+        result = verify_sources()[1]
+        assert result.ok is False
+        assert result.passed == 0
+        assert len(result.failures) == result.total
+        assert "red" in result.failures[0]
+
+    def test_rejects_nan_wcag_luminance_result(self, monkeypatch):
+        monkeypatch.setattr(verification, "relative_luminance", lambda rgb: float("nan"))
+        result = verify_sources()[2]
+        assert result.ok is False
+        assert any("relative luminance" in failure for failure in result.failures)
+
+    def test_rejects_nan_wcag_contrast_result(self, monkeypatch):
+        monkeypatch.setattr(verification, "wcag_contrast", lambda rgb1, rgb2: float("nan"))
+        result = verify_sources()[2]
+        assert result.ok is False
+        assert any("contrast of" in failure for failure in result.failures)
+
+    def test_rejects_nan_apca_result(self, monkeypatch):
+        monkeypatch.setattr(verification, "apca_contrast", lambda text, background: float("nan"))
+        result = verify_sources()[3]
+        assert result.ok is False
+        assert result.passed == 0
+        assert len(result.failures) == result.total
+
 
 class TestFormatVerificationReport:
     def test_success_report_lists_each_source(self):
