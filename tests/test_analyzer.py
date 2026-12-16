@@ -10,7 +10,13 @@ import pytest
 from PIL import Image, ImageCms
 
 from color_analysis_tool import __version__
-from color_analysis_tool.analyzer import ColorConverter, ColorInfo, ImageAnalyzer, ImageInfo
+from color_analysis_tool.analyzer import (
+    BatchResult,
+    ColorConverter,
+    ColorInfo,
+    ImageAnalyzer,
+    ImageInfo,
+)
 
 from .helpers import bundled_profile_path, srgb_profile_bytes
 
@@ -71,6 +77,14 @@ def high_color_image(tmp_path):
     path = tmp_path / "high_color.png"
     img.save(path)
     return path
+
+
+def _symlink_or_skip(link, target, *, target_is_directory=False):
+    """Create a symlink or skip where the platform refuses it."""
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
 
 
 # ── analyze_image ────────────────────────────────────────────────────────────
@@ -340,10 +354,11 @@ class TestBatchProcess:
             img.save(input_dir / name)
 
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
 
         assert (output_dir / "a.png_analysis.txt").exists()
         assert (output_dir / "b.png_analysis.txt").exists()
+        assert result == BatchResult(total=2, succeeded=2, failed=())
 
     def test_mirrors_subdirectory_structure(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
@@ -384,8 +399,11 @@ class TestBatchProcess:
 
         monkeypatch.setattr(ImageAnalyzer, "save_analysis", failing_save)
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
         assert (output_dir / "b.png_analysis.txt").exists()
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "a.png",)
 
     def test_processes_files_in_sorted_order(self, analyzer, tmp_path, monkeypatch):
         input_dir = tmp_path / "input"
@@ -403,6 +421,89 @@ class TestBatchProcess:
         monkeypatch.setattr(ImageAnalyzer, "analyze_image", recording_analyze)
         analyzer.batch_process(input_dir, tmp_path / "output")
         assert processed == ["a.png", "b.png", "c.png"]
+
+    def test_dataframe_output_rejected(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "red.png")
+
+        output_dir = tmp_path / "output"
+        with pytest.raises(ValueError, match="dataframe"):
+            analyzer.batch_process(input_dir, output_dir, output_format="dataframe")
+        assert not output_dir.exists()
+
+    def test_unknown_output_format_rejected(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        output_dir = tmp_path / "output"
+        with pytest.raises(ValueError, match="output_format"):
+            analyzer.batch_process(input_dir, output_dir, output_format="xml")
+        assert not output_dir.exists()
+
+    def test_missing_input_directory_raises(self, analyzer, tmp_path):
+        with pytest.raises(FileNotFoundError, match="does not exist"):
+            analyzer.batch_process(tmp_path / "missing", tmp_path / "output")
+
+    def test_file_input_raises_not_a_directory(self, analyzer, red_image, tmp_path):
+        with pytest.raises(NotADirectoryError, match="not a directory"):
+            analyzer.batch_process(red_image, tmp_path / "output")
+
+    def test_invalid_options_rejected_before_input_checks(self, analyzer, tmp_path):
+        missing = tmp_path / "missing"
+        output_dir = tmp_path / "output"
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.batch_process(missing, output_dir, sort_by="bogus")
+        with pytest.raises(ValueError, match="max_colors"):
+            analyzer.batch_process(missing, output_dir, max_colors=300)
+        with pytest.raises(ValueError, match="extractor"):
+            analyzer.batch_process(missing, output_dir, extractor="magic")
+        with pytest.raises(ValueError, match="harmony_engine"):
+            analyzer.batch_process(missing, output_dir, harmony_engine="magic")
+        with pytest.raises(ValueError, match="cmyk_method"):
+            analyzer.batch_process(missing, output_dir, cmyk_method="magic")
+
+    def test_empty_directory_returns_empty_result(self, analyzer, tmp_path):
+        input_dir = tmp_path / "empty"
+        input_dir.mkdir()
+        result = analyzer.batch_process(input_dir, tmp_path / "output")
+        assert result == BatchResult(total=0, succeeded=0, failed=())
+
+
+class TestBatchSymlinks:
+    def test_analyzes_symlinked_image_under_link_name(self, analyzer, tmp_path):
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        source = originals / "source.png"
+        Image.new("RGB", (5, 5), color=(0, 200, 0)).save(source)
+
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        link = input_dir / "linked.png"
+        _symlink_or_skip(link, source)
+
+        output_dir = tmp_path / "output"
+        result = analyzer.batch_process(input_dir, output_dir)
+
+        assert result == BatchResult(total=1, succeeded=1, failed=())
+        report = output_dir / "linked.png_analysis.txt"
+        assert report.exists()
+        assert "Image Analysis for linked.png" in report.read_text()
+        assert not (output_dir / "source.png_analysis.txt").exists()
+
+    def test_traverses_symlinked_input_directory(self, analyzer, tmp_path):
+        real_dir = tmp_path / "real"
+        nested = real_dir / "nested"
+        nested.mkdir(parents=True)
+        Image.new("RGB", (5, 5), color=(0, 0, 255)).save(nested / "img.png")
+
+        input_link = tmp_path / "input_link"
+        _symlink_or_skip(input_link, real_dir, target_is_directory=True)
+
+        output_dir = tmp_path / "output"
+        result = analyzer.batch_process(input_link, output_dir)
+
+        assert result == BatchResult(total=1, succeeded=1, failed=())
+        assert (output_dir / "nested" / "img.png_analysis.txt").exists()
 
 
 # ── save_analysis (css) ───────────────────────────────────────────────────────
@@ -915,9 +1016,12 @@ class TestInputProfiles:
         )
         Image.new("RGB", (4, 4), (0, 255, 0)).save(input_dir / "good.png")
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
         assert not (output_dir / "bad.tiff_analysis.txt").exists()
         assert (output_dir / "good.png_analysis.txt").exists()
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "bad.tiff",)
 
     def test_invalid_explicit_profile_contents_raise(self, analyzer, red_image, tmp_path):
         profile = tmp_path / "invalid.icc"
@@ -1592,9 +1696,12 @@ class TestBranchCoverageGaps:
         (input_dir / "corrupt.png").write_bytes(b"not actually an image")
 
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
         assert (output_dir / "ok.png_analysis.txt").exists()
         assert not (output_dir / "corrupt.png_analysis.txt").exists()
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "corrupt.png",)
 
     def test_txt_report_without_dominant_color(self, analyzer, fully_transparent_image, tmp_path):
         # A fully transparent image has no dominant color; the txt report

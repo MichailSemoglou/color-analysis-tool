@@ -38,6 +38,7 @@ __all__ = [
     "VALID_CMYK_METHODS",
     "VALID_EXTRACTORS",
     "VALID_SORT_OPTIONS",
+    "BatchResult",
     "ColorConverter",
     "ColorHarmony",
     "ColorInfo",
@@ -165,6 +166,21 @@ class ImageInfo:
     cmyk_profile: str = DEFAULT_CMYK_PROFILE_NAME
     input_profile: str = "sRGB"
     sort_by: str = "frequency"
+
+
+@dataclass
+class BatchResult:
+    """Summary of a batch_process run.
+
+    Attributes:
+        total: Number of supported image files found
+        succeeded: Number of files analyzed and written
+        failed: File paths skipped because analysis or saving failed
+    """
+
+    total: int
+    succeeded: int
+    failed: Tuple[Path, ...] = ()
 
 
 class ImageAnalyzer:
@@ -425,7 +441,7 @@ class ImageAnalyzer:
         cmyk_profile: Optional[Union[str, Path]] = None,
         cmyk_method: str = "icc",
         input_profile: Optional[Union[str, Path]] = None,
-    ) -> None:
+    ) -> BatchResult:
         """Process all supported images in a directory recursively.
 
         Args:
@@ -442,34 +458,82 @@ class ImageAnalyzer:
             cmyk_method: CMYK conversion method, as in analyze_image.
             input_profile: Optional source ICC profile applied to every image,
                 as in analyze_image.
+
+        Returns:
+            BatchResult summary with the number of supported files found,
+            files written, and the paths that failed analysis or saving.
+            Files that cannot be analyzed are skipped so the batch continues.
+
+        Raises:
+            ValueError: If output_format is 'dataframe', if output_format is
+                not a supported format, or if any analysis option is invalid.
+            FileNotFoundError: If input_dir does not exist.
+            NotADirectoryError: If input_dir is not a directory.
         """
+        if output_format == "dataframe":
+            raise ValueError(
+                "output_format='dataframe' is only supported by save_analysis; "
+                "use 'json' for batch processing"
+            )
+        if output_format not in exporters.VALID_OUTPUT_FORMATS:
+            raise ValueError(
+                f"output_format must be one of {{'txt', 'json', 'css'}}, got {output_format!r}"
+            )
+        _validate_analysis_options(
+            sort_by=sort_by,
+            max_colors=max_colors,
+            extractor=extractor,
+            harmony_engine=harmony_engine,
+            cmyk_method=cmyk_method,
+        )
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
+        if not input_dir.exists():
+            raise FileNotFoundError(f"Input directory does not exist: {input_dir}")
+        if not input_dir.is_dir():
+            raise NotADirectoryError(f"Input path is not a directory: {input_dir}")
 
+        total = 0
+        succeeded = 0
+        failed: List[Path] = []
         # sorted() gives a deterministic processing order across filesystems
         for file_path in tqdm(sorted(input_dir.rglob("*")), desc="Processing files"):
-            if file_path.suffix.lower() in self.SUPPORTED_FORMATS:
-                logger.info(f"Processing {file_path}...")
-                image_info = self.analyze_image(
-                    file_path,
+            if file_path.suffix.lower() not in self.SUPPORTED_FORMATS:
+                continue
+            total += 1
+            logger.info(f"Processing {file_path}...")
+            image_info = self.analyze_image(
+                file_path,
+                sort_by=sort_by,
+                max_colors=max_colors,
+                extractor=extractor,
+                harmony_engine=harmony_engine,
+                cmyk_profile=cmyk_profile,
+                cmyk_method=cmyk_method,
+                input_profile=input_profile,
+            )
+            if image_info is None:
+                failed.append(file_path)
+                continue
+            try:
+                self.save_analysis(
+                    output_dir,
+                    image_info,
                     sort_by=sort_by,
-                    max_colors=max_colors,
-                    extractor=extractor,
-                    harmony_engine=harmony_engine,
-                    cmyk_profile=cmyk_profile,
-                    cmyk_method=cmyk_method,
-                    input_profile=input_profile,
+                    output_format=output_format,
+                    input_base=input_dir,
+                    file_path=file_path,
                 )
-                if image_info:
-                    try:
-                        self.save_analysis(
-                            output_dir,
-                            image_info,
-                            sort_by=sort_by,
-                            output_format=output_format,
-                            input_base=input_dir,
-                            file_path=file_path,
-                        )
-                    except OSError as exc:
-                        # Skip the failed file instead of aborting the batch
-                        logger.error(f"Error saving analysis for {file_path}: {exc}")
+            except OSError as exc:
+                # Skip the failed file instead of aborting the batch
+                logger.error(f"Error saving analysis for {file_path}: {exc}")
+                failed.append(file_path)
+                continue
+            succeeded += 1
+
+        if failed:
+            logger.warning(
+                f"{len(failed)} of {total} files failed: "
+                f"{', '.join(str(path) for path in failed)}"
+            )
+        return BatchResult(total=total, succeeded=succeeded, failed=tuple(failed))

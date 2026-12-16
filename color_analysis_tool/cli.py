@@ -216,7 +216,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
                 sys.exit(1)
         elif args.input.is_dir():
             logger.info(f"Batch processing directory: {args.input}")
-            analyzer.batch_process(
+            result = analyzer.batch_process(
                 args.input,
                 args.output,
                 sort_by=args.sort,
@@ -228,15 +228,26 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
                 cmyk_method=args.cmyk_method,
                 input_profile=args.input_profile,
             )
-            logger.info("Batch processing complete!")
+            if result.failed:
+                logger.error(
+                    f"Batch processing failed for {len(result.failed)} " f"of {result.total} images"
+                )
+                sys.exit(1)
+            if result.total == 0:
+                logger.error("No supported images found for batch processing")
+                sys.exit(1)
+            logger.info(f"Batch processing complete! ({result.succeeded} of {result.total} images)")
         else:
             logger.error(f"Invalid input path: {args.input}")
             sys.exit(1)
     except KeyboardInterrupt:
         logger.info("\nProcess interrupted by user")
-        sys.exit(0)
+        sys.exit(130)
     except Exception as e:
-        logger.error(f"An error occurred: {e}")
+        if args.verbose:
+            logger.exception(f"An unexpected error occurred: {e}")
+        else:
+            logger.error(f"An error occurred: {e}")
         sys.exit(1)
 
 

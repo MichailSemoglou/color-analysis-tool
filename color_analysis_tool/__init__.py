@@ -40,6 +40,7 @@ __author__ = "Michail Semoglou"
 __license__ = "MIT"
 
 from .analyzer import (
+    BatchResult,
     ColorConverter,
     ColorHarmony,
     ColorInfo,
@@ -49,6 +50,7 @@ from .analyzer import (
 
 __all__ = [
     "__version__",
+    "BatchResult",
     "ColorInfo",
     "ImageInfo",
     "ColorConverter",

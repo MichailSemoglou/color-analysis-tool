@@ -2,11 +2,19 @@
 
 CLI tests invoke main() with monkeypatched sys.argv and assert on
 SystemExit codes and produced files, covering argument parsing, output
-format selection, batch mode, and error paths.
+format selection, batch mode, and error paths. Fresh-process tests run
+python -m color_analysis_tool.cli to verify the module entry point,
+published JSON schema, determinism, and process exit codes.
 """
 
 import json
+import logging
+import os
+import subprocess
+import sys
+from importlib import resources
 
+import jsonschema
 import pytest
 from PIL import Image
 
@@ -42,6 +50,18 @@ def run_cli(monkeypatch, *args):
     """Invoke main() with the given command-line arguments."""
     monkeypatch.setattr("sys.argv", ["color-analysis", *(str(a) for a in args)])
     main()
+
+
+def run_cli_subprocess(cwd, *args, env=None):
+    """Run the CLI in a fresh interpreter and capture its output."""
+    return subprocess.run(
+        [sys.executable, "-m", "color_analysis_tool.cli", *(str(a) for a in args)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 # --- basic invocation ------------------------------------------------------
@@ -139,6 +159,25 @@ class TestBatchMode:
         assert (out / "a.png_analysis.json").exists()
         assert (out / "b.png_analysis.json").exists()
 
+    def test_batch_with_failed_image_exits_1(self, monkeypatch, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "ok.png")
+        (input_dir / "corrupt.png").write_bytes(b"not actually an image")
+        out = tmp_path / "out"
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, input_dir, out)
+        assert exc_info.value.code == 1
+        assert (out / "ok.png_analysis.txt").exists()
+        assert not (out / "corrupt.png_analysis.txt").exists()
+
+    def test_empty_directory_batch_exits_1(self, monkeypatch, tmp_path):
+        input_dir = tmp_path / "empty"
+        input_dir.mkdir()
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, input_dir, tmp_path / "out")
+        assert exc_info.value.code == 1
+
 
 # --- error paths and exit codes --------------------------------------------
 
@@ -171,14 +210,14 @@ class TestErrorPaths:
             run_cli(monkeypatch, red_image, tmp_path / "out", "-c", "300")
         assert exc_info.value.code == 2  # argparse parser.error
 
-    def test_keyboard_interrupt_exits_0(self, monkeypatch, red_image, tmp_path):
+    def test_keyboard_interrupt_exits_130(self, monkeypatch, red_image, tmp_path):
         def raise_interrupt(*args, **kwargs):
             raise KeyboardInterrupt
 
         monkeypatch.setattr(ImageAnalyzer, "analyze_image", raise_interrupt)
         with pytest.raises(SystemExit) as exc_info:
             run_cli(monkeypatch, red_image, tmp_path / "out")
-        assert exc_info.value.code == 0
+        assert exc_info.value.code == 130
 
     def test_unexpected_exception_exits_1(self, monkeypatch, red_image, tmp_path):
         def raise_error(*args, **kwargs):
@@ -189,10 +228,31 @@ class TestErrorPaths:
             run_cli(monkeypatch, red_image, tmp_path / "out")
         assert exc_info.value.code == 1
 
+    def test_unexpected_exception_verbose_logs_traceback(
+        self, monkeypatch, red_image, tmp_path, caplog
+    ):
+        def raise_error(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(ImageAnalyzer, "analyze_image", raise_error)
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli(monkeypatch, red_image, tmp_path / "out", "-v")
+        assert exc_info.value.code == 1
+        assert any(record.exc_info for record in caplog.records)
+
     def test_nonexistent_input_exits_1(self, monkeypatch, tmp_path):
         with pytest.raises(SystemExit) as exc_info:
             run_cli(monkeypatch, tmp_path / "does-not-exist.png", tmp_path / "out")
         assert exc_info.value.code == 1
+
+    def test_output_path_existing_file_exits_1(self, monkeypatch, red_image, tmp_path):
+        occupied = tmp_path / "output.txt"
+        occupied.write_text("not a directory")
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, red_image, occupied)
+        assert exc_info.value.code == 1
+        assert occupied.read_text() == "not a directory"
 
     def test_get_version_fallback(self, monkeypatch):
         import color_analysis_tool
@@ -229,6 +289,60 @@ class TestErrorPaths:
         assert (out_a / "high_color.png_analysis.json").read_bytes() == (
             out_b / "high_color.png_analysis.json"
         ).read_bytes()
+
+
+# --- fresh-process integration -----------------------------------------------
+
+
+class TestSubprocessIntegration:
+    """Exercise the real module entry point in fresh interpreters."""
+
+    @staticmethod
+    def _schema():
+        schema_path = (
+            resources.files("color_analysis_tool").joinpath("schemas").joinpath("analysis-v1.json")
+        )
+        return json.loads(schema_path.read_text(encoding="utf-8"))
+
+    def test_single_file_json_matches_schema_across_processes(self, tmp_path):
+        img = Image.new("RGB", (16, 16))
+        for i in range(256):
+            img.putpixel((i % 16, i // 16), (i % 256, i // 16, (i * 7) % 256))
+        source = tmp_path / "colorful.png"
+        img.save(source)
+
+        outputs = []
+        for seed in ("1", "2"):
+            out = tmp_path / f"out-{seed}"
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            result = run_cli_subprocess(tmp_path, source, out, "-f", "json", "-c", "8", env=env)
+            assert result.returncode == 0, result.stderr
+            assert "Traceback" not in result.stderr
+            outputs.append((out / "colorful.png_analysis.json").read_bytes())
+
+        # Deterministic output must not depend on the interpreter hash seed
+        assert outputs[0] == outputs[1]
+        jsonschema.validate(json.loads(outputs[0]), self._schema())
+
+    def test_failing_batch_exits_1(self, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "ok.png")
+        (input_dir / "corrupt.png").write_bytes(b"not actually an image")
+        out = tmp_path / "out"
+
+        result = run_cli_subprocess(tmp_path, input_dir, out)
+
+        assert result.returncode == 1
+        assert (out / "ok.png_analysis.txt").exists()
+        assert not (out / "corrupt.png_analysis.txt").exists()
+        assert "Traceback" not in result.stderr
+
+    def test_verify_sources_exits_0(self, tmp_path):
+        result = run_cli_subprocess(tmp_path, "--verify-sources")
+
+        assert result.returncode == 0, result.stderr
+        assert "All reference checks passed." in result.stdout
 
 
 # --- v2 engine flags ----------------------------------------------------------

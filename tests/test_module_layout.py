@@ -1,8 +1,10 @@
 """Import contracts for the organized modules and their compatibility shims."""
 
+import color_analysis_tool
 from color_analysis_tool import clustering as legacy_clustering
 from color_analysis_tool import color_spaces
 from color_analysis_tool import exporters as legacy_exporters
+from color_analysis_tool.analyzer import BatchResult
 from color_analysis_tool.analyzer import ColorConverter as AnalyzerColorConverter
 from color_analysis_tool.analyzer import ColorHarmony as AnalyzerColorHarmony
 from color_analysis_tool.color_spaces import cam16, core, distance
@@ -37,3 +39,7 @@ def test_extractors_and_legacy_clustering_share_implementation():
 def test_io_and_legacy_exporters_share_implementation():
     assert legacy_exporters.save_analysis is exporters.save_analysis
     assert legacy_exporters._safe_output_stem is exporters._safe_output_stem
+
+
+def test_package_exports_batch_result():
+    assert color_analysis_tool.BatchResult is BatchResult
