@@ -35,7 +35,7 @@ VALID_OUTPUT_FORMATS = {"txt", "json", "css", "dataframe"}
 VALID_SORT_OPTIONS: set[str] = {"frequency", "hue", "saturation", "brightness"}
 ANALYSIS_SCHEMA_VERSION = "1.0"
 
-# Hard cap on colors written by any exporter (safety valve for max_colors=0)
+# Hard cap on colors written by file exporters (safety valve for max_colors=0)
 MAX_OUTPUT_COLORS = 1000
 
 # Column order of the DataFrame returned for output_format='dataframe';
@@ -325,7 +325,10 @@ def save_analysis(
         sort_by = image_info.sort_by
     sort_by = validate_sort_by(sort_by)
 
-    # Safety valve: bound exporter output even for unbounded analyses
+    if output_format == "dataframe":
+        return _analysis_dataframe(image_info)
+
+    # Safety valve: bound file exporter output even for unbounded analyses
     # (max_colors=0 on a high-color image)
     truncated_from: Optional[int] = None
     if len(image_info.colors) > MAX_OUTPUT_COLORS:
@@ -335,9 +338,6 @@ def save_analysis(
             f"{truncated_from} colors; use max_colors to bound the palette"
         )
         image_info = replace(image_info, colors=image_info.colors[:MAX_OUTPUT_COLORS])
-
-    if output_format == "dataframe":
-        return _analysis_dataframe(image_info)
 
     output_dir = Path(output_dir)
 

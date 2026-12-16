@@ -741,10 +741,11 @@ class TestSaveAnalysisDataframe:
         ]
         assert result[contrast_columns].isna().all().all()
 
-    def test_respects_output_color_cap(self, analyzer, tmp_path, monkeypatch):
-        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
-        result = analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="dataframe")
-        assert result.shape == (2, len(self.EXPECTED_COLUMNS))
+    def test_returns_all_rows_beyond_file_export_cap(self, analyzer, tmp_path):
+        result = analyzer.save_analysis(
+            tmp_path, _multi_color_info(1001), output_format="dataframe"
+        )
+        assert result.shape == (1001, len(self.EXPECTED_COLUMNS))
 
     def test_missing_pandas_raises_import_error(self, analyzer, red_image, tmp_path, monkeypatch):
         info = analyzer.analyze_image(red_image)
