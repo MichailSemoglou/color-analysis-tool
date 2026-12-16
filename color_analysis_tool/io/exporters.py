@@ -1,10 +1,11 @@
-"""Exporters for analysis results: plain text, JSON, and design tokens.
+"""Exporters for analysis results: text, JSON, design tokens, and DataFrames.
 
 This module holds the output layer of the tool. save_analysis writes an
 ImageInfo as a text report, a JSON document, or three design-token files
-(CSS custom properties, W3C Design Tokens JSON, Tailwind v4 @theme CSS).
-The public entry point remains ImageAnalyzer.save_analysis, which
-delegates here.
+(CSS custom properties, W3C Design Tokens JSON, Tailwind v4 @theme CSS),
+and returns a pandas DataFrame when output_format is 'dataframe'. The
+public entry point remains ImageAnalyzer.save_analysis, which delegates
+here.
 """
 
 from __future__ import annotations
@@ -21,16 +22,56 @@ from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 from .. import __version__
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from ..accessibility import ContrastAgainst, ContrastReport
-    from ..analyzer import ImageInfo
+    from ..analyzer import ColorInfo, ImageInfo
 
 logger = logging.getLogger(__name__)
 
-VALID_OUTPUT_FORMATS = {"txt", "json", "css"}
+VALID_OUTPUT_FORMATS = {"txt", "json", "css", "dataframe"}
+VALID_SORT_OPTIONS: set[str] = {"frequency", "hue", "saturation", "brightness"}
 ANALYSIS_SCHEMA_VERSION = "1.0"
 
 # Hard cap on colors written by any exporter (safety valve for max_colors=0)
 MAX_OUTPUT_COLORS = 1000
+
+# Column order of the DataFrame returned for output_format='dataframe';
+# harmonies are nested lists and stay out of the tabular schema
+_DATAFRAME_COLUMNS = (
+    "hex",
+    "rgb_r",
+    "rgb_g",
+    "rgb_b",
+    "cmyk_c",
+    "cmyk_m",
+    "cmyk_y",
+    "cmyk_k",
+    "weight",
+    "oklab_l",
+    "oklab_a",
+    "oklab_b",
+    "oklch_l",
+    "oklch_c",
+    "oklch_h",
+    "lab_l",
+    "lab_a",
+    "lab_b",
+    "xyz_x",
+    "xyz_y",
+    "xyz_z",
+    "wcag_on_white_ratio",
+    "wcag_on_white_aa",
+    "wcag_on_white_aaa",
+    "wcag_on_black_ratio",
+    "wcag_on_black_aa",
+    "wcag_on_black_aaa",
+    "wcag_vs_dominant_ratio",
+    "wcag_vs_dominant_aa",
+    "wcag_vs_dominant_aaa",
+    "apca_on_white",
+    "apca_on_black",
+)
 
 
 def _sanitize_display_name(name: str) -> str:
@@ -68,6 +109,23 @@ def _oklch_string(oklch: Tuple[float, float, float]) -> str:
     return f"oklch({oklch[0]} {oklch[1]} {oklch[2]})"
 
 
+def validate_sort_by(sort_by: object) -> str:
+    """Return sort_by if it is a supported sort option.
+
+    Args:
+        sort_by: Candidate sort criterion.
+
+    Returns:
+        The validated sort criterion.
+
+    Raises:
+        ValueError: If sort_by is not a supported sort option.
+    """
+    if not isinstance(sort_by, str) or sort_by not in VALID_SORT_OPTIONS:
+        raise ValueError(f"sort_by must be one of {sorted(VALID_SORT_OPTIONS)}, got {sort_by!r}")
+    return sort_by
+
+
 def _wcag_entry(contrast: "ContrastAgainst") -> Dict[str, object]:
     """WCAG 2.2 fields of one contrast measurement as a JSON-ready dict."""
     return {
@@ -99,35 +157,139 @@ def _apca_json(report: "ContrastReport") -> Dict[str, object]:
     }
 
 
+def _contrast_dataframe_fields(contrast: Optional["ContrastReport"]) -> Dict[str, object]:
+    """Flatten a contrast report into DataFrame cell values."""
+    if contrast is None:
+        return {
+            column: None for column in _DATAFRAME_COLUMNS if column.startswith(("wcag_", "apca_"))
+        }
+    vs_dominant = contrast.vs_dominant
+    return {
+        "wcag_on_white_ratio": contrast.on_white.wcag_ratio,
+        "wcag_on_white_aa": contrast.on_white.wcag_aa,
+        "wcag_on_white_aaa": contrast.on_white.wcag_aaa,
+        "wcag_on_black_ratio": contrast.on_black.wcag_ratio,
+        "wcag_on_black_aa": contrast.on_black.wcag_aa,
+        "wcag_on_black_aaa": contrast.on_black.wcag_aaa,
+        "wcag_vs_dominant_ratio": vs_dominant.wcag_ratio if vs_dominant else None,
+        "wcag_vs_dominant_aa": vs_dominant.wcag_aa if vs_dominant else None,
+        "wcag_vs_dominant_aaa": vs_dominant.wcag_aaa if vs_dominant else None,
+        "apca_on_white": contrast.on_white.apca_lc,
+        "apca_on_black": contrast.on_black.apca_lc,
+    }
+
+
+def _dataframe_row(color: "ColorInfo") -> Dict[str, object]:
+    """Build one DataFrame row from a ColorInfo entry."""
+    from .. import color_spaces
+
+    oklab = color_spaces.rgb_to_oklab(color.rgb)
+    oklch = color.oklch
+    lab = color_spaces.rgb_to_lab(color.rgb)
+    xyz = color_spaces.rgb_to_xyz(color.rgb)
+    row: Dict[str, object] = {
+        "hex": color.hex,
+        "rgb_r": color.rgb[0],
+        "rgb_g": color.rgb[1],
+        "rgb_b": color.rgb[2],
+        "cmyk_c": color.cmyk[0],
+        "cmyk_m": color.cmyk[1],
+        "cmyk_y": color.cmyk[2],
+        "cmyk_k": color.cmyk[3],
+        "weight": color.weight,
+        "oklab_l": oklab[0],
+        "oklab_a": oklab[1],
+        "oklab_b": oklab[2],
+        "oklch_l": oklch[0],
+        "oklch_c": oklch[1],
+        "oklch_h": oklch[2],
+        "lab_l": lab[0],
+        "lab_a": lab[1],
+        "lab_b": lab[2],
+        "xyz_x": xyz[0],
+        "xyz_y": xyz[1],
+        "xyz_z": xyz[2],
+    }
+    row.update(_contrast_dataframe_fields(color.contrast))
+    return row
+
+
+def _analysis_dataframe(image_info: "ImageInfo") -> "pd.DataFrame":
+    """Return the palette as a DataFrame with one row per color.
+
+    pandas is imported lazily so the base install keeps Pillow and tqdm as
+    its only runtime dependencies.
+    """
+    try:
+        import pandas as pd
+    except ImportError as exc:
+        raise ImportError(
+            "pandas is required for output_format='dataframe'; "
+            "install it with: pip install 'color-analysis-tool[pandas]'"
+        ) from exc
+
+    rows = [_dataframe_row(color) for color in image_info.colors]
+    return pd.DataFrame(rows, columns=list(_DATAFRAME_COLUMNS))
+
+
 def save_analysis(
     output_dir: Union[str, Path],
     image_info: ImageInfo,
-    sort_by: str = "frequency",
+    sort_by: Optional[str] = None,
     output_format: str = "txt",
     input_base: Optional[Path] = None,
     file_path: Optional[Path] = None,
-) -> None:
-    """Save analysis results to a file.
+) -> Optional["pd.DataFrame"]:
+    """Save analysis results to a file or return a DataFrame.
 
     Args:
         output_dir: Root directory where analysis files will be saved.
+            Unused when output_format is 'dataframe'; no files are written.
         image_info: ImageInfo object containing the analysis results.
-        sort_by: The sorting criterion used (recorded in the output).
-        output_format: Output format - 'txt' (default), 'json', or 'css'.
-            'css' emits three files: a CSS custom-properties stylesheet,
-            a W3C Design Token JSON file, and a Tailwind CSS v4 @theme file.
+        sort_by: The sorting criterion recorded in the output. Defaults to
+            image_info.sort_by, the criterion used when the palette was
+            analyzed.
+        output_format: Output format - 'txt' (default), 'json', 'css', or
+            'dataframe'. 'css' emits three files: a CSS custom-properties
+            stylesheet, a W3C Design Token JSON file, and a Tailwind CSS v4
+            @theme file. 'dataframe' returns a pandas DataFrame with one row
+            per color, flattened RGB, CMYK, OKLab, OkLCh, CIELAB, CIE XYZ,
+            WCAG 2.2, and APCA columns; the installed pandas package is
+            required.
         input_base: Base input directory used to mirror subdirectory
             structure inside output_dir for batch processing.
         file_path: Original file path; used with input_base to compute
             the relative subdirectory for output.
 
+    Returns:
+        A pandas DataFrame for output_format='dataframe'; otherwise None.
+
     Raises:
-        ValueError: If output_format is not recognised.
+        ValueError: If output_format is not recognized or sort_by is not a
+            supported sort option.
+        ImportError: If output_format='dataframe' and pandas is not installed.
     """
     if output_format not in VALID_OUTPUT_FORMATS:
         raise ValueError(
             f"output_format must be one of {VALID_OUTPUT_FORMATS}, got {output_format!r}"
         )
+    if sort_by is None:
+        sort_by = image_info.sort_by
+    sort_by = validate_sort_by(sort_by)
+
+    # Safety valve: bound exporter output even for unbounded analyses
+    # (max_colors=0 on a high-color image)
+    truncated_from: Optional[int] = None
+    if len(image_info.colors) > MAX_OUTPUT_COLORS:
+        truncated_from = len(image_info.colors)
+        logger.warning(
+            f"Truncating output to the first {MAX_OUTPUT_COLORS} of "
+            f"{truncated_from} colors; use max_colors to bound the palette"
+        )
+        image_info = replace(image_info, colors=image_info.colors[:MAX_OUTPUT_COLORS])
+
+    if output_format == "dataframe":
+        return _analysis_dataframe(image_info)
 
     output_dir = Path(output_dir)
 
@@ -141,17 +303,6 @@ def save_analysis(
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Safety valve: bound exporter output even for unbounded analyses
-    # (max_colors=0 on a high-color image)
-    truncated_from: Optional[int] = None
-    if len(image_info.colors) > MAX_OUTPUT_COLORS:
-        truncated_from = len(image_info.colors)
-        logger.warning(
-            f"Truncating output to the first {MAX_OUTPUT_COLORS} of "
-            f"{truncated_from} colors; use max_colors to bound the palette"
-        )
-        image_info = replace(image_info, colors=image_info.colors[:MAX_OUTPUT_COLORS])
-
     stem = f"{_safe_output_stem(image_info.filename)}_analysis"
 
     if output_format == "json":
@@ -160,6 +311,7 @@ def save_analysis(
         _save_css(output_dir, image_info, sort_by, truncated_from)
     else:
         _save_txt(output_dir / f"{stem}.txt", image_info, sort_by, truncated_from)
+    return None
 
 
 def _save_txt(

@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 
 from PIL import Image
 from tqdm import tqdm
@@ -54,9 +54,12 @@ Image.MAX_IMAGE_PIXELS = 178_956_970  # Pillow default, ~179 MP
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    import pandas as pd
+
 RGBA = Tuple[int, int, int, int]
 
-VALID_SORT_OPTIONS = {"frequency", "hue", "saturation", "brightness"}
+VALID_SORT_OPTIONS: set[str] = exporters.VALID_SORT_OPTIONS
 
 # Palette extraction engines: perceptual OKLab clustering (v2 default)
 # or the v1 exact-counting pipeline
@@ -74,6 +77,37 @@ HARMONY_LIMIT = 50
 # (clustering under the perceptual extractor, quantization under legacy)
 AUTO_PALETTE_THRESHOLD = 256
 AUTO_PALETTE_SIZE = 32
+
+
+def _validate_analysis_options(
+    sort_by: str,
+    max_colors: Union[int, str],
+    extractor: str,
+    harmony_engine: str,
+    cmyk_method: str,
+) -> None:
+    """Validate analysis options shared by analyze_image and batch_process."""
+    exporters.validate_sort_by(sort_by)
+    if isinstance(max_colors, str):
+        if max_colors != "auto":
+            raise ValueError(f"max_colors must be 'auto' or an integer 0-256, got {max_colors!r}")
+    elif (
+        isinstance(max_colors, bool)
+        or not isinstance(max_colors, int)
+        or not 0 <= max_colors <= 256
+    ):
+        raise ValueError(f"max_colors must be between 0 and 256, got {max_colors!r}")
+    if extractor not in VALID_EXTRACTORS:
+        raise ValueError(f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}")
+    if harmony_engine not in ColorHarmony.VALID_ENGINES:
+        raise ValueError(
+            f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, "
+            f"got {harmony_engine!r}"
+        )
+    if cmyk_method not in VALID_CMYK_METHODS:
+        raise ValueError(
+            f"cmyk_method must be one of {VALID_CMYK_METHODS}, " f"got {cmyk_method!r}"
+        )
 
 
 @dataclass
@@ -114,10 +148,13 @@ class ImageInfo:
         format: Image file format (e.g., 'JPEG', 'PNG')
         colors: List of ColorInfo objects for all colors in the image
         dominant_color: RGB values of the highest-weight color
-        cmyk_profile: Display name of the ICC profile behind the CMYK
-            values; defaults to the bundled FOGRA39 profile name
+        cmyk_profile: Label of the ICC profile behind the CMYK values:
+            defaults to the bundled FOGRA39 profile name, records the
+            supplied path for a custom profile, or the device-naive label
+            when no profile is used
         input_profile: Display name of the source ICC profile used during
             ingestion; defaults to the assumed sRGB working space
+        sort_by: Sorting criterion used when the palette was analyzed
     """
 
     filename: str
@@ -127,6 +164,7 @@ class ImageInfo:
     dominant_color: Optional[RGB] = None
     cmyk_profile: str = DEFAULT_CMYK_PROFILE_NAME
     input_profile: str = "sRGB"
+    sort_by: str = "frequency"
 
 
 class ImageAnalyzer:
@@ -195,7 +233,7 @@ class ImageAnalyzer:
             empty colors list and dominant_color=None.
 
         Raises:
-            ValueError: If sort_by is not a recognised sort option, if
+            ValueError: If sort_by is not a recognized sort option, if
                 max_colors is neither 'auto' nor an integer in 0-256, if
                 extractor is not 'perceptual' or 'legacy', if
                 harmony_engine is not 'oklch' or 'hsv_legacy', or if
@@ -205,30 +243,13 @@ class ImageAnalyzer:
             RuntimeError: If managed ingestion requires unavailable LittleCMS
                 support.
         """
-        if sort_by not in VALID_SORT_OPTIONS:
-            raise ValueError(f"sort_by must be one of {VALID_SORT_OPTIONS}, got {sort_by!r}")
-        if isinstance(max_colors, str):
-            if max_colors != "auto":
-                raise ValueError(
-                    f"max_colors must be 'auto' or an integer 0-256, got {max_colors!r}"
-                )
-        elif (
-            isinstance(max_colors, bool)
-            or not isinstance(max_colors, int)
-            or not 0 <= max_colors <= 256
-        ):
-            raise ValueError(f"max_colors must be between 0 and 256, got {max_colors!r}")
-        if extractor not in VALID_EXTRACTORS:
-            raise ValueError(f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}")
-        if harmony_engine not in ColorHarmony.VALID_ENGINES:
-            raise ValueError(
-                f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, "
-                f"got {harmony_engine!r}"
-            )
-        if cmyk_method not in VALID_CMYK_METHODS:
-            raise ValueError(
-                f"cmyk_method must be one of {VALID_CMYK_METHODS}, " f"got {cmyk_method!r}"
-            )
+        _validate_analysis_options(
+            sort_by=sort_by,
+            max_colors=max_colors,
+            extractor=extractor,
+            harmony_engine=harmony_engine,
+            cmyk_method=cmyk_method,
+        )
 
         file_path = Path(file_path)
         try:
@@ -344,35 +365,46 @@ class ImageAnalyzer:
             dominant_color=dominant_color,
             cmyk_profile=(Path(cmyk_profile).name if cmyk_profile else DEFAULT_CMYK_PROFILE_NAME),
             input_profile=input_profile_name,
+            sort_by=sort_by,
         )
 
     def save_analysis(
         self,
         output_dir: Union[str, Path],
         image_info: ImageInfo,
-        sort_by: str = "frequency",
+        sort_by: Optional[str] = None,
         output_format: str = "txt",
         input_base: Optional[Path] = None,
         file_path: Optional[Path] = None,
-    ) -> None:
-        """Save analysis results to a file.
+    ) -> Optional["pd.DataFrame"]:
+        """Save analysis results to a file or return a DataFrame.
 
         Args:
             output_dir: Root directory where analysis files will be saved.
+                Unused when output_format is 'dataframe'; no files are written.
             image_info: ImageInfo object containing analysis results.
-            sort_by: The sorting criterion used (recorded in the output).
-            output_format: Output format - 'txt' (default), 'json', or 'css'.
-                'css' emits three files: a CSS custom-properties stylesheet,
-                a W3C Design Token JSON file, and a Tailwind CSS v4 @theme file.
+            sort_by: The sorting criterion recorded in the output. Defaults
+                to the criterion stored in image_info.sort_by.
+            output_format: Output format - 'txt' (default), 'json', 'css', or
+                'dataframe'. 'css' emits three files: a CSS custom-properties
+                stylesheet, a W3C Design Token JSON file, and a Tailwind CSS v4
+                @theme file. 'dataframe' returns a pandas DataFrame with one
+                row per color and writes no files.
             input_base: Base input directory used to mirror subdirectory
                 structure inside output_dir for batch processing.
             file_path: Original file path; used with input_base to compute
                 the relative subdirectory for output.
 
+        Returns:
+            A pandas DataFrame for output_format='dataframe'; otherwise None.
+
         Raises:
-            ValueError: If output_format is not recognised.
+            ValueError: If output_format is not recognized or sort_by is not
+                a supported sort option.
+            ImportError: If output_format='dataframe' and pandas is not
+                installed.
         """
-        exporters.save_analysis(
+        return exporters.save_analysis(
             output_dir,
             image_info,
             sort_by=sort_by,

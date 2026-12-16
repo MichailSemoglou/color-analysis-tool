@@ -1,9 +1,11 @@
 """Tests for ImageAnalyzer using synthetic in-memory images."""
 
 import json
+from dataclasses import replace
 from importlib import resources
 
 import jsonschema
+import pandas as pd
 import pytest
 from PIL import Image, ImageCms
 
@@ -132,6 +134,16 @@ class TestAnalyzeImage:
         with pytest.raises(ValueError, match="sort_by"):
             analyzer.analyze_image(red_image, sort_by="luminance")
 
+    @pytest.mark.parametrize("bad_sort", [None, 123, ["hue"], {"hue"}])
+    def test_non_string_sort_raises(self, analyzer, red_image, bad_sort):
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.analyze_image(red_image, sort_by=bad_sort)
+
+    def test_max_colors_bool_raises(self, analyzer, red_image):
+        # bool is an int subclass; True must not be accepted as a palette size
+        with pytest.raises(ValueError, match="max_colors"):
+            analyzer.analyze_image(red_image, max_colors=True)
+
     def test_max_colors_above_256_raises(self, analyzer, red_image):
         with pytest.raises(ValueError, match="max_colors"):
             analyzer.analyze_image(red_image, max_colors=257)
@@ -158,6 +170,10 @@ class TestAnalyzeImage:
         result = analyzer.analyze_image(two_color_image, sort_by="frequency")
         freqs = [c.weight for c in result.colors]
         assert freqs == sorted(freqs, reverse=True)
+
+    def test_records_sort_by(self, analyzer, red_image):
+        assert analyzer.analyze_image(red_image).sort_by == "frequency"
+        assert analyzer.analyze_image(red_image, sort_by="hue").sort_by == "hue"
 
     def test_harmonies_present_for_first_color(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
@@ -200,6 +216,12 @@ class TestSaveAnalysisTxt:
         analyzer.save_analysis(tmp_path, info)
         content = (tmp_path / "red.png_analysis.txt").read_text()
         assert "255" in content
+
+    def test_stored_sort_order_recorded_by_default(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image, sort_by="hue")
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "red.png_analysis.txt").read_text()
+        assert "sorted by hue" in content
 
     def test_invalid_format_raises(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -292,6 +314,18 @@ class TestSaveAnalysisJson:
         analyzer.save_analysis(tmp_path, info, output_format="json")
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
         assert data["cmyk_profile"] == "FOGRA39 (ISO Coated v2)"
+
+    def test_json_records_stored_sort_order(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image, sort_by="brightness")
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        assert data["sorted_by"] == "brightness"
+
+    def test_json_explicit_sort_by_overrides_stored(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image, sort_by="hue")
+        analyzer.save_analysis(tmp_path, info, sort_by="saturation", output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        assert data["sorted_by"] == "saturation"
 
 
 # ── batch_process ─────────────────────────────────────────────────────────────
@@ -404,9 +438,15 @@ class TestSaveAnalysisCss:
     def test_css_records_sort_order(self, analyzer, two_color_image, tmp_path):
         # Regression: the CSS header must record the actual sort criterion
         info = analyzer.analyze_image(two_color_image, sort_by="hue")
-        analyzer.save_analysis(tmp_path, info, sort_by="hue", output_format="css")
+        analyzer.save_analysis(tmp_path, info, output_format="css")
         content = (tmp_path / "two_color.png_tokens.css").read_text()
         assert "sorted by hue" in content
+
+    def test_css_explicit_sort_by_overrides_stored(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image, sort_by="hue")
+        analyzer.save_analysis(tmp_path, info, sort_by="brightness", output_format="css")
+        content = (tmp_path / "two_color.png_tokens.css").read_text()
+        assert "sorted by brightness" in content
 
     def test_tokens_json_is_valid(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -472,6 +512,122 @@ class TestSaveAnalysisCss:
         analyzer.save_analysis(tmp_path, info, output_format="css")
         content = (tmp_path / "my image 01.png_tailwind.css").read_text()
         assert "--color-my-image-01-png-1:" in content
+
+
+# ── save_analysis (dataframe) ─────────────────────────────────────────────────
+
+
+class TestSaveAnalysisDataframe:
+    EXPECTED_COLUMNS = [
+        "hex",
+        "rgb_r",
+        "rgb_g",
+        "rgb_b",
+        "cmyk_c",
+        "cmyk_m",
+        "cmyk_y",
+        "cmyk_k",
+        "weight",
+        "oklab_l",
+        "oklab_a",
+        "oklab_b",
+        "oklch_l",
+        "oklch_c",
+        "oklch_h",
+        "lab_l",
+        "lab_a",
+        "lab_b",
+        "xyz_x",
+        "xyz_y",
+        "xyz_z",
+        "wcag_on_white_ratio",
+        "wcag_on_white_aa",
+        "wcag_on_white_aaa",
+        "wcag_on_black_ratio",
+        "wcag_on_black_aa",
+        "wcag_on_black_aaa",
+        "wcag_vs_dominant_ratio",
+        "wcag_vs_dominant_aa",
+        "wcag_vs_dominant_aaa",
+        "apca_on_white",
+        "apca_on_black",
+    ]
+
+    def test_returns_dataframe_with_expected_shape(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert isinstance(result, pd.DataFrame)
+        assert result.shape == (2, 32)
+
+    def test_columns_match_documented_schema(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert list(result.columns) == self.EXPECTED_COLUMNS
+
+    def test_rows_match_color_values(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        row = analyzer.save_analysis(tmp_path, info, output_format="dataframe").iloc[0]
+        color = info.colors[0]
+        assert row["hex"] == "#ff0000"
+        assert (row["rgb_r"], row["rgb_g"], row["rgb_b"]) == (255, 0, 0)
+        assert (row["cmyk_c"], row["cmyk_m"], row["cmyk_y"], row["cmyk_k"]) == color.cmyk
+        assert row["weight"] == 100.0
+        assert (row["oklab_l"], row["oklab_a"], row["oklab_b"]) == pytest.approx(
+            ColorConverter.rgb_to_oklab((255, 0, 0))
+        )
+        assert (row["oklch_l"], row["oklch_c"], row["oklch_h"]) == pytest.approx(color.oklch)
+        assert (row["lab_l"], row["lab_a"], row["lab_b"]) == pytest.approx(
+            ColorConverter.rgb_to_lab((255, 0, 0))
+        )
+        assert (row["xyz_x"], row["xyz_y"], row["xyz_z"]) == pytest.approx(
+            ColorConverter.rgb_to_xyz((255, 0, 0))
+        )
+        assert row["wcag_on_white_ratio"] == pytest.approx(4.0, abs=0.01)
+        assert not row["wcag_on_white_aa"]
+        assert not row["wcag_on_white_aaa"]
+        assert row["apca_on_white"] == pytest.approx(color.contrast.on_white.apca_lc)
+        assert pd.isna(row["wcag_vs_dominant_ratio"])
+
+    def test_vs_dominant_contrast_for_non_dominant_color(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        dominant_hex = ColorConverter.rgb_to_hex(info.dominant_color)
+        dominant = result[result["hex"] == dominant_hex].iloc[0]
+        other = result[result["hex"] != dominant_hex].iloc[0]
+        assert pd.isna(dominant["wcag_vs_dominant_ratio"])
+        assert other["wcag_vs_dominant_ratio"] == pytest.approx(2.15, abs=0.01)
+        assert not other["wcag_vs_dominant_aa"]
+
+    def test_writes_no_files(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        output_dir = tmp_path / "output"
+        result = analyzer.save_analysis(output_dir, info, output_format="dataframe")
+        assert result is not None
+        assert not output_dir.exists()
+
+    def test_empty_palette_keeps_columns(self, analyzer, fully_transparent_image, tmp_path):
+        info = analyzer.analyze_image(fully_transparent_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert result.shape == (0, len(self.EXPECTED_COLUMNS))
+
+    def test_rows_without_contrast_have_null_contrast_columns(self, analyzer, tmp_path):
+        result = analyzer.save_analysis(tmp_path, _multi_color_info(3), output_format="dataframe")
+        assert result.shape == (3, len(self.EXPECTED_COLUMNS))
+        contrast_columns = [
+            column for column in self.EXPECTED_COLUMNS if column.startswith(("wcag_", "apca_"))
+        ]
+        assert result[contrast_columns].isna().all().all()
+
+    def test_respects_output_color_cap(self, analyzer, tmp_path, monkeypatch):
+        monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
+        result = analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="dataframe")
+        assert result.shape == (2, len(self.EXPECTED_COLUMNS))
+
+    def test_missing_pandas_raises_import_error(self, analyzer, red_image, tmp_path, monkeypatch):
+        info = analyzer.analyze_image(red_image)
+        monkeypatch.setitem(sys.modules, "pandas", None)
+        with pytest.raises(ImportError, match="pandas"):
+            analyzer.save_analysis(tmp_path, info, output_format="dataframe")
 
 
 # ── alpha channel handling ─────────────────────────────────────────────────
@@ -836,6 +992,26 @@ class TestSaveAnalysisEdgeCases:
         css = (tmp_path / "transparent.png_tokens.css").read_text()
         assert ":root {" in css
         assert "--color-dominant" not in css
+
+
+class TestSaveAnalysisValidation:
+    @pytest.mark.parametrize("output_format", ["txt", "json", "css", "dataframe"])
+    def test_invalid_sort_by_rejected_before_writing(
+        self, analyzer, red_image, tmp_path, output_format
+    ):
+        info = analyzer.analyze_image(red_image)
+        out = tmp_path / "out"
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.save_analysis(out, info, sort_by="bogus", output_format=output_format)
+        assert not out.exists()
+
+    @pytest.mark.parametrize("bad_sort", [123, ["hue"], {"frequency"}])
+    def test_non_string_sort_by_rejected(self, analyzer, red_image, tmp_path, bad_sort):
+        info = analyzer.analyze_image(red_image)
+        out = tmp_path / "out"
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.save_analysis(out, info, sort_by=bad_sort)
+        assert not out.exists()
 
 
 # ── filename sanitization in generated files ─────────────────────────────────
