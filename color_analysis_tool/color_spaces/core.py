@@ -42,6 +42,20 @@ _GAMUT_JND = 0.02
 _GAMUT_EPSILON = 1e-4
 
 
+def _validate_rgb(rgb: RGB, func_name: str) -> None:
+    """Raise ValueError unless rgb holds exactly three channels in 0-255."""
+    try:
+        channels = tuple(rgb)
+    except TypeError:
+        raise ValueError(
+            f"{func_name} expects three channel values in 0-255, got {rgb!r}"
+        ) from None
+    if len(channels) != 3 or not all(
+        isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255 for v in channels
+    ):
+        raise ValueError(f"{func_name} expects three channel values in 0-255, got {rgb!r}")
+
+
 def _cbrt(x: float) -> float:
     """Cube root that tolerates small negative float artifacts."""
     if x >= 0:
@@ -106,7 +120,11 @@ def rgb_to_oklab(rgb: RGB) -> OKLab:
 
     Returns:
         OKLab tuple (L in 0-1, a and b unbounded, typically within 0.5)
+
+    Raises:
+        ValueError: If rgb does not hold three channel values in 0-255.
     """
+    _validate_rgb(rgb, "rgb_to_oklab")
     r, g, b = (_srgb_channel_to_linear(c / 255) for c in rgb)
     return _linear_srgb_to_oklab(r, g, b)
 
@@ -136,7 +154,11 @@ def rgb_to_oklch(rgb: RGB) -> OKLCh:
 
     Returns:
         OkLCh tuple (L in 0-1, C >= 0, H in degrees 0-360)
+
+    Raises:
+        ValueError: If rgb does not hold three channel values in 0-255.
     """
+    _validate_rgb(rgb, "rgb_to_oklch")
     return oklab_to_oklch(rgb_to_oklab(rgb))
 
 
@@ -177,7 +199,8 @@ def normalize_oklch(lch: OKLCh) -> OKLCh:
     """Round OkLCh coordinates for display (4 decimal places).
 
     Hue is meaningless when chroma is zero (it is the atan2 of rounding
-    noise), so achromatic colors report hue 0.
+    noise), so achromatic colors report hue 0. Rounded hues wrap into
+    [0, 360).
 
     Args:
         lch: OkLCh tuple (L, C, H in degrees)
@@ -189,7 +212,9 @@ def normalize_oklch(lch: OKLCh) -> OKLCh:
     chroma = round(chroma, 4)
     if chroma == 0.0:
         hue = 0.0
-    return (round(lightness, 4), chroma, round(hue, 4))
+    else:
+        hue = round(hue, 4) % 360.0
+    return (round(lightness, 4), chroma, hue)
 
 
 def _linear_srgb_to_xyz(r: float, g: float, b: float) -> XYZ:
@@ -226,7 +251,11 @@ def rgb_to_xyz(rgb: RGB) -> XYZ:
 
     Returns:
         XYZ tuple with Y in 0-1
+
+    Raises:
+        ValueError: If rgb does not hold three channel values in 0-255.
     """
+    _validate_rgb(rgb, "rgb_to_xyz")
     r, g, b = (_srgb_channel_to_linear(c / 255) for c in rgb)
     return _linear_srgb_to_xyz(r, g, b)
 
@@ -239,7 +268,11 @@ def rgb_to_lab(rgb: RGB) -> LAB:
 
     Returns:
         LAB tuple (L in 0-100)
+
+    Raises:
+        ValueError: If rgb does not hold three channel values in 0-255.
     """
+    _validate_rgb(rgb, "rgb_to_lab")
     x, y, z = rgb_to_xyz(rgb)
     return _xyz_to_lab(x, y, z)
 
@@ -350,7 +383,11 @@ def relative_luminance(rgb: RGB) -> float:
 
     Returns:
         Relative luminance in 0-1
+
+    Raises:
+        ValueError: If rgb does not hold three channel values in 0-255.
     """
+    _validate_rgb(rgb, "relative_luminance")
 
     def linearize(c: int) -> float:
         c_srgb = c / 255

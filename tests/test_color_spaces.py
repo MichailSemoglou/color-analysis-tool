@@ -110,6 +110,12 @@ class TestNormalizeOklch:
         lch = cs.rgb_to_oklch((255, 0, 0))
         assert cs.normalize_oklch(lch)[2] == pytest.approx(29.2339, abs=1e-4)
 
+    def test_hue_rounds_into_range(self):
+        assert cs.normalize_oklch((0.5, 0.1, 359.99999)) == (0.5, 0.1, 0.0)
+
+    def test_hue_zero_when_chroma_rounds_to_zero(self):
+        assert cs.normalize_oklch((0.5, 0.00001, 123.4)) == (0.5, 0.0, 0.0)
+
 
 class TestRgbToXyz:
     def test_white_is_d65_white(self):
@@ -260,6 +266,31 @@ class TestGamutMapOklch:
         """Reject chroma outside the OkLCh reference range."""
         with pytest.raises(ValueError, match="non-negative"):
             cs.gamut_map_oklch((0.5, -0.1, 120.0))
+
+
+class TestRgbValidation:
+    @pytest.mark.parametrize(
+        "func_name",
+        ["rgb_to_oklab", "rgb_to_oklch", "rgb_to_xyz", "rgb_to_lab", "relative_luminance"],
+    )
+    @pytest.mark.parametrize(
+        "bad_rgb",
+        [
+            None,
+            42,
+            (1, 2),
+            (1, 2, 3, 4),
+            (256, 0, 0),
+            (-1, 0, 0),
+            (True, 0, 0),
+            (1.5, 0, 0),
+            ("1", 0, 0),
+        ],
+    )
+    def test_rejects_invalid_rgb(self, func_name, bad_rgb):
+        func = getattr(cs, func_name)
+        with pytest.raises(ValueError, match=func_name):
+            func(bad_rgb)
 
 
 class TestNumericalEdges:

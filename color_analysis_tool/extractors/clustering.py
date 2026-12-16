@@ -87,7 +87,7 @@ def _subsample(items: List[Tuple[RGB, int]], cap: int, rng: random.Random) -> Li
         return items
     keyed = sorted(
         items,
-        key=lambda item: rng.random() ** (1.0 / item[1]),
+        key=lambda item: rng.random() ** (1.0 / item[1]) if item[1] > 0 else 0.0,
         reverse=True,
     )
     return keyed[:cap]
@@ -265,18 +265,25 @@ def extract_palette(
     Returns:
         Clusters sorted by weight descending, heaviest first. Weights are
         percentages of the total visible-pixel count and sum to 100 (up
-        to rounding). An empty counts mapping yields an empty list.
+        to rounding). An empty counts mapping or one with no positive
+        counts yields an empty list; zero-count entries are ignored.
 
     Raises:
-        ValueError: If k is less than 1 or distance is not a supported
+        ValueError: If k is not an integer of at least 1, if any count is
+            not a non-negative integer, or if distance is not a supported
             metric.
     """
-    if k < 1:
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError(f"k must be at least 1, got {k!r}")
     get_distance_metric(distance)
 
-    items = sorted(counts.items())
-    total = sum(counts.values())
+    for rgb, count in counts.items():
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(
+                f"pixel counts must be non-negative integers, got {count!r} for {rgb!r}"
+            )
+    items = sorted((rgb, count) for rgb, count in counts.items() if count > 0)
+    total = sum(count for _, count in items)
     if total == 0:
         return []
 

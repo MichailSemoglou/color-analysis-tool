@@ -91,3 +91,47 @@ class TestContrastReport:
     def test_no_dominant(self):
         report = contrast_report((18, 52, 86))
         assert report.vs_dominant is None
+
+
+class TestRgbValidation:
+    BAD_RGB = [None, 42, (1, 2), (256, 0, 0), (True, 0, 0)]
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_wcag_contrast_rejects_first_arg(self, bad):
+        with pytest.raises(ValueError, match="wcag_contrast"):
+            wcag_contrast(bad, WHITE)
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_wcag_contrast_rejects_second_arg(self, bad):
+        with pytest.raises(ValueError, match="wcag_contrast"):
+            wcag_contrast(WHITE, bad)
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_apca_contrast_rejects_text(self, bad):
+        with pytest.raises(ValueError, match="apca_contrast"):
+            apca_contrast(bad, WHITE)
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_apca_contrast_rejects_background(self, bad):
+        with pytest.raises(ValueError, match="apca_contrast"):
+            apca_contrast(WHITE, bad)
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_contrast_against_rejects_first_arg(self, bad):
+        with pytest.raises(ValueError, match="contrast_against"):
+            contrast_against(bad, WHITE)
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_contrast_against_rejects_background(self, bad):
+        with pytest.raises(ValueError, match="contrast_against"):
+            contrast_against(WHITE, bad)
+
+    @pytest.mark.parametrize("bad", BAD_RGB)
+    def test_contrast_report_rejects_rgb(self, bad):
+        with pytest.raises(ValueError, match="contrast_report"):
+            contrast_report(bad)
+
+    @pytest.mark.parametrize("bad", [42, (1, 2), (256, 0, 0), (True, 0, 0)])
+    def test_contrast_report_rejects_dominant(self, bad):
+        with pytest.raises(ValueError, match="contrast_report"):
+            contrast_report(WHITE, dominant=bad)

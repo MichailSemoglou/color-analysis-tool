@@ -55,6 +55,25 @@ class TestExactPath:
         with pytest.raises(ValueError, match="k must be at least 1"):
             extract_palette({(255, 0, 0): 1}, k=0)
 
+    @pytest.mark.parametrize("k", [True, 1.5, "4"])
+    def test_k_must_be_an_integer(self, k):
+        with pytest.raises(ValueError, match="k must be at least 1"):
+            extract_palette({(255, 0, 0): 1}, k=k)
+
+    def test_zero_count_entries_are_ignored(self):
+        counts = {(255, 0, 0): 100, (0, 0, 255): 0}
+        clusters = extract_palette(counts, k=4)
+        assert [c.rgb for c in clusters] == [(255, 0, 0)]
+        assert clusters[0].weight == 100.0
+
+    def test_all_zero_counts_returns_empty(self):
+        assert extract_palette({(255, 0, 0): 0, (0, 0, 255): 0}, k=4) == []
+
+    @pytest.mark.parametrize("bad_count", [True, 1.5, -1, "2"])
+    def test_counts_must_be_non_negative_integers(self, bad_count):
+        with pytest.raises(ValueError, match="pixel counts must be non-negative integers"):
+            extract_palette({(255, 0, 0): bad_count}, k=4)
+
 
 class TestClusteringPath:
     def test_two_color_groups(self):
@@ -113,6 +132,12 @@ class TestSubsample:
     def test_below_cap_unchanged(self):
         items = [((i, 0, 0), 1) for i in range(10)]
         assert _subsample(items, SAMPLE_CAP, random.Random(0)) == items
+
+    def test_zero_weight_item_is_excluded(self):
+        items = [((0, 0, 0), 0)] + [((i + 1, 0, 0), 1) for i in range(3)]
+        sampled = _subsample(items, cap=2, rng=random.Random(0))
+        assert all(weight > 0 for _, weight in sampled)
+        assert len(sampled) == 2
 
 
 class TestMergeNearDuplicates:
