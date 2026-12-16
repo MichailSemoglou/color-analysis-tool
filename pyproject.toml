@@ -55,6 +55,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+pandas = [
+    "pandas>=2.0.0"
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
@@ -62,6 +65,7 @@ dev = [
     "isort>=5.12.0",
     "flake8>=6.0.0",
     "jsonschema>=4.23.0",
+    "pandas>=2.0.0",
     "mypy>=1.0.0",
     "ruff>=0.6.0",
     "build>=0.10.0",
@@ -109,6 +113,14 @@ python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+follow_imports_for_stubs = true
+disallow_untyped_defs = true
+
+# pandas is optional; its numpy stubs use syntax newer than the Python 3.11
+# mypy target, so skip their imports and check the package itself
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*", "pandas", "pandas.*"]
+follow_imports = "skip"
 
 [tool.ruff.lint]
 # Docstring linting only, matching the house convention (Args/Returns/Raises)
