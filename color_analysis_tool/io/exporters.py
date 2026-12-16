@@ -15,9 +15,10 @@ import json
 import logging
 import os
 import re
+import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 
 from .. import __version__
 
@@ -124,6 +125,32 @@ def validate_sort_by(sort_by: object) -> str:
     if not isinstance(sort_by, str) or sort_by not in VALID_SORT_OPTIONS:
         raise ValueError(f"sort_by must be one of {sorted(VALID_SORT_OPTIONS)}, got {sort_by!r}")
     return sort_by
+
+
+def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
+    """Write several text files, staging them before replacing targets.
+
+    Args:
+        files: Pairs of destination path and text content.
+
+    Raises:
+        OSError: If staging or replacing any file fails.
+    """
+    staged: List[Tuple[str, Path]] = []
+    try:
+        for target, content in files:
+            fd, tmp_name = tempfile.mkstemp(
+                dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+            )
+            staged.append((tmp_name, target))
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+        for tmp_name, target in staged:
+            os.replace(tmp_name, target)
+    except BaseException:
+        for tmp_name, _target in staged:
+            Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def _wcag_entry(contrast: "ContrastAgainst") -> Dict[str, object]:
@@ -329,62 +356,67 @@ def _save_txt(
         truncated_from: When set, the original color count before
             truncation; a note is recorded in the report.
     """
-    with output_file.open("w", encoding="utf-8") as f:
-        f.write(f"Image Analysis for {_sanitize_display_name(image_info.filename)}\n")
-        f.write(f"Dimensions: {image_info.dimensions[0]}x{image_info.dimensions[1]}\n")
-        f.write(f"Format: {image_info.format}\n")
-        f.write(f"Input Profile: {_sanitize_display_name(image_info.input_profile)}\n")
+    cmyk_profile = _sanitize_display_name(image_info.cmyk_profile)
+    lines = [
+        f"Image Analysis for {_sanitize_display_name(image_info.filename)}",
+        f"Dimensions: {image_info.dimensions[0]}x{image_info.dimensions[1]}",
+        f"Format: {image_info.format}",
+        f"Input Profile: {_sanitize_display_name(image_info.input_profile)}",
+    ]
 
-        if image_info.dominant_color:
-            f.write(f"Dominant Color: RGB{image_info.dominant_color}\n")
+    if image_info.dominant_color:
+        lines.append(f"Dominant Color: RGB{image_info.dominant_color}")
 
-        if truncated_from:
-            f.write(
-                f"Note: truncated to the first {MAX_OUTPUT_COLORS} "
-                f"of {truncated_from} colors.\n"
+    if truncated_from:
+        lines.append(
+            f"Note: truncated to the first {MAX_OUTPUT_COLORS} " f"of {truncated_from} colors."
+        )
+
+    lines.append("")
+    lines.append(f"Colors (sorted by {sort_by}):")
+    for idx, color in enumerate(image_info.colors, 1):
+        lines.append("")
+        lines.append(f"Color #{idx}:")
+        lines.append(f"  RGB: {color.rgb}")
+        lines.append(f"  HEX: {color.hex}")
+        lines.append(f"  CMYK ({cmyk_profile}): {color.cmyk}")
+        lines.append(f"  OkLCh: {_oklch_string(color.oklch)}")
+        lines.append(f"  Weight: {color.weight}%")
+
+        if color.contrast:
+            on_white = color.contrast.on_white
+            on_black = color.contrast.on_black
+            lines.append(
+                f"  Contrast on white: {on_white.wcag_ratio}:1 "
+                f"(AA: {'yes' if on_white.wcag_aa else 'no'}, "
+                f"AAA: {'yes' if on_white.wcag_aaa else 'no'})"
+            )
+            lines.append(
+                f"  Contrast on black: {on_black.wcag_ratio}:1 "
+                f"(AA: {'yes' if on_black.wcag_aa else 'no'}, "
+                f"AAA: {'yes' if on_black.wcag_aaa else 'no'})"
+            )
+            if color.contrast.vs_dominant:
+                vs_dom = color.contrast.vs_dominant
+                lines.append(
+                    f"  Contrast vs dominant: {vs_dom.wcag_ratio}:1 "
+                    f"(AA: {'yes' if vs_dom.wcag_aa else 'no'}, "
+                    f"AAA: {'yes' if vs_dom.wcag_aaa else 'no'})"
+                )
+            lines.append(
+                f"  APCA Lc (experimental): on white {on_white.apca_lc}, "
+                f"on black {on_black.apca_lc}"
             )
 
-        f.write(f"\nColors (sorted by {sort_by}):\n")
-        for idx, color in enumerate(image_info.colors, 1):
-            f.write(f"\nColor #{idx}:\n")
-            f.write(f"  RGB: {color.rgb}\n")
-            f.write(f"  HEX: {color.hex}\n")
-            f.write(f"  CMYK ({image_info.cmyk_profile}): {color.cmyk}\n")
-            f.write(f"  OkLCh: {_oklch_string(color.oklch)}\n")
-            f.write(f"  Weight: {color.weight}%\n")
+        if color.harmonies:
+            lines.append("")
+            lines.append("  Color Harmonies:")
+            for harmony_type, harmony_colors in color.harmonies.items():
+                lines.append(f"    {harmony_type.capitalize()}:")
+                for harmony_color in harmony_colors:
+                    lines.append(f"      RGB{harmony_color}")
 
-            if color.contrast:
-                on_white = color.contrast.on_white
-                on_black = color.contrast.on_black
-                f.write(
-                    f"  Contrast on white: {on_white.wcag_ratio}:1 "
-                    f"(AA: {'yes' if on_white.wcag_aa else 'no'}, "
-                    f"AAA: {'yes' if on_white.wcag_aaa else 'no'})\n"
-                )
-                f.write(
-                    f"  Contrast on black: {on_black.wcag_ratio}:1 "
-                    f"(AA: {'yes' if on_black.wcag_aa else 'no'}, "
-                    f"AAA: {'yes' if on_black.wcag_aaa else 'no'})\n"
-                )
-                if color.contrast.vs_dominant:
-                    vs_dom = color.contrast.vs_dominant
-                    f.write(
-                        f"  Contrast vs dominant: {vs_dom.wcag_ratio}:1 "
-                        f"(AA: {'yes' if vs_dom.wcag_aa else 'no'}, "
-                        f"AAA: {'yes' if vs_dom.wcag_aaa else 'no'})\n"
-                    )
-                f.write(
-                    f"  APCA Lc (experimental): on white {on_white.apca_lc}, "
-                    f"on black {on_black.apca_lc}\n"
-                )
-
-            if color.harmonies:
-                f.write("\n  Color Harmonies:\n")
-                for harmony_type, harmony_colors in color.harmonies.items():
-                    f.write(f"    {harmony_type.capitalize()}:\n")
-                    for harmony_color in harmony_colors:
-                        f.write(f"      RGB{harmony_color}\n")
-
+    _write_texts_atomic([(output_file, "\n".join(lines) + "\n")])
     logger.info(f"Analysis saved to {output_file}")
 
 
@@ -429,8 +461,7 @@ def _save_json(
     }
     if truncated_from:
         data["truncated_from"] = truncated_from
-    with output_file.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    _write_texts_atomic([(output_file, json.dumps(data, indent=2))])
     logger.info(f"Analysis saved to {output_file}")
 
 
@@ -461,12 +492,13 @@ def _save_css(
 
     stem = _safe_output_stem(image_info.filename)
     colors = image_info.colors
+    input_profile = _sanitize_display_name(image_info.input_profile)
 
-    # ── CSS custom properties ─────────────────────────────────────────
+    # --- CSS custom properties -----------------------------------------
     css_lines = [
         f"/* Color palette extracted from {stem} by Image Color Analysis Tool */",
         f"/* {len(colors)} colors, sorted by {sort_by} */",
-        f"/* Input profile: {_sanitize_display_name(image_info.input_profile)} */",
+        f"/* Input profile: {input_profile} */",
     ]
     if truncated_from:
         css_lines.append(
@@ -476,7 +508,7 @@ def _save_css(
     for idx, color in enumerate(colors, 1):
         r, g, b = color.rgb
         css_lines.append(
-            f"  --color-{idx}: {color.hex};  " f"/* RGB({r}, {g}, {b}) · {color.weight}% */"
+            f"  --color-{idx}: {color.hex};  " f"/* RGB({r}, {g}, {b}) | {color.weight}% */"
         )
         css_lines.append(f"  --color-{idx}-oklch: {_oklch_string(color.oklch)};")
         if color.contrast:
@@ -496,10 +528,8 @@ def _save_css(
         )
     css_lines.append("}")
     css_file = output_dir / f"{stem}_tokens.css"
-    css_file.write_text("\n".join(css_lines), encoding="utf-8")
-    logger.info(f"CSS tokens saved to {css_file}")
 
-    # ── W3C Design Token Community Group format ───────────────────────
+    # --- W3C Design Token Community Group format -----------------------
     # Spec: https://design-tokens.github.io/community-group/format/
     token_dict: Dict[str, object] = {}
     for idx, color in enumerate(colors, 1):
@@ -507,7 +537,7 @@ def _save_css(
             "$type": "color",
             "$value": color.hex,
             "$description": (
-                f"RGB({color.rgb[0]}, {color.rgb[1]}, {color.rgb[2]}) · "
+                f"RGB({color.rgb[0]}, {color.rgb[1]}, {color.rgb[2]}) | "
                 f"{color.weight}% of image"
             ),
         }
@@ -525,7 +555,7 @@ def _save_css(
         }
     metadata: Dict[str, object] = {
         "source": stem,
-        "input_profile": _sanitize_display_name(image_info.input_profile),
+        "input_profile": input_profile,
     }
     if truncated_from:
         metadata["truncated_from"] = truncated_from
@@ -535,10 +565,8 @@ def _save_css(
         "palette": token_dict,
     }
     tokens_file = output_dir / f"{stem}_tokens.json"
-    tokens_file.write_text(json.dumps(tokens_wrapper, indent=2), encoding="utf-8")
-    logger.info(f"Design tokens saved to {tokens_file}")
 
-    # ── Tailwind CSS v4 @theme block ──────────────────────────────────
+    # --- Tailwind CSS v4 @theme block ----------------------------------
     # Tailwind v4 is CSS-first: colors live in an @theme block, not in
     # tailwind.config.js. Values use OkLCh, the notation of Tailwind's
     # own default palette. The key derives from the filename and becomes
@@ -548,7 +576,7 @@ def _save_css(
     tw_lines = [
         f"/* Tailwind CSS v4 palette - extracted from {stem} */",
         f'/* Import after your tailwindcss import: @import "./{stem}_tailwind.css"; */',
-        f"/* Input profile: {_sanitize_display_name(image_info.input_profile)} */",
+        f"/* Input profile: {input_profile} */",
     ]
     if truncated_from:
         tw_lines.append(
@@ -566,5 +594,14 @@ def _save_css(
         )
     tw_lines.append("}")
     tw_file = output_dir / f"{stem}_tailwind.css"
-    tw_file.write_text("\n".join(tw_lines), encoding="utf-8")
+
+    _write_texts_atomic(
+        [
+            (css_file, "\n".join(css_lines)),
+            (tokens_file, json.dumps(tokens_wrapper, indent=2)),
+            (tw_file, "\n".join(tw_lines)),
+        ]
+    )
+    logger.info(f"CSS tokens saved to {css_file}")
+    logger.info(f"Design tokens saved to {tokens_file}")
     logger.info(f"Tailwind theme saved to {tw_file}")

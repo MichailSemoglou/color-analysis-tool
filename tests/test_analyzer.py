@@ -592,6 +592,24 @@ class TestSaveAnalysisCss:
         assert "--color-red-png-1:" in content
         assert "--color-red-png-dominant:" in content
 
+    def test_generated_css_and_token_files_are_ascii(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        for name in (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        ):
+            assert (tmp_path / name).read_text(encoding="utf-8").isascii()
+
+    def test_css_and_token_weight_separator_is_ascii(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        css = (tmp_path / "red.png_tokens.css").read_text()
+        tokens = json.loads((tmp_path / "red.png_tokens.json").read_text())
+        assert "/* RGB(255, 0, 0) | 100.0% */" in css
+        assert tokens["palette"]["color-1"]["$description"] == ("RGB(255, 0, 0) | 100.0% of image")
+
     def test_batch_css_output(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
         input_dir.mkdir()
@@ -1118,6 +1136,135 @@ class TestSaveAnalysisValidation:
         assert not out.exists()
 
 
+class TestAtomicWrites:
+    def test_failed_replace_preserves_existing_report(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        report = tmp_path / "red.png_analysis.txt"
+        report.write_text("previous contents")
+
+        def failing_replace(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr("color_analysis_tool.io.exporters.os.replace", failing_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            analyzer.save_analysis(tmp_path, info)
+
+        assert report.read_text() == "previous contents"
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+    def test_failed_replace_leaves_no_partial_css_bundle(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        names = (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        )
+        expected = {name: (tmp_path / name).read_bytes() for name in names}
+
+        def failing_replace(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr("color_analysis_tool.io.exporters.os.replace", failing_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        for name in names:
+            assert (tmp_path / name).read_bytes() == expected[name]
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+    def test_css_staging_failure_preserves_existing_files(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        names = (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        )
+        expected = {name: (tmp_path / name).read_bytes() for name in names}
+        real_mkstemp = exporters.tempfile.mkstemp
+        calls = []
+
+        def failing_mkstemp(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError("simulated staging failure")
+            return real_mkstemp(*args, **kwargs)
+
+        monkeypatch.setattr(exporters.tempfile, "mkstemp", failing_mkstemp)
+        with pytest.raises(OSError, match="simulated staging failure"):
+            analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        for name in names:
+            assert (tmp_path / name).read_bytes() == expected[name]
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+    def test_css_all_files_staged_before_any_replacement(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        names = (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        )
+        for name in names:
+            (tmp_path / name).write_text(f"previous {name}")
+        real_replace = exporters.os.replace
+        observed = {}
+
+        def recording_replace(src, dst):
+            if not observed:
+                observed["temp_files"] = [p for p in tmp_path.iterdir() if p.suffix == ".tmp"]
+                observed["targets"] = {name: (tmp_path / name).read_text() for name in names}
+            real_replace(src, dst)
+
+        monkeypatch.setattr(exporters.os, "replace", recording_replace)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        # All three temp files exist and no target changed before the first rename
+        assert len(observed["temp_files"]) == 3
+        assert observed["targets"] == {name: f"previous {name}" for name in names}
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+        assert (tmp_path / "red.png_tokens.css").read_text().startswith("/* Color palette")
+
+    def test_mid_bundle_replace_failure_cleans_staged_files(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        real_replace = exporters.os.replace
+        failing_target = tmp_path / "red.png_tokens.json"
+        successful_replaces = []
+
+        def failing_replace(src, dst):
+            if dst == failing_target:
+                raise OSError("simulated replace failure")
+            successful_replaces.append(dst)
+            real_replace(src, dst)
+
+        monkeypatch.setattr(exporters.os, "replace", failing_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        # The failure happened after the first rename, so cleanup must tolerate
+        # temp paths that have already been moved to their targets
+        assert successful_replaces
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+
 # ── filename sanitization in generated files ─────────────────────────────────
 
 
@@ -1162,6 +1309,17 @@ class TestFilenameSanitization:
         lines = reports[0].read_text().split("\n")
         assert not any(line.startswith("Dominant Color: RGB(9") for line in lines)
         assert any(line == "Dominant Color: RGB(1, 2, 3)" for line in lines)
+
+    def test_newline_stripped_from_txt_cmyk_profile(self, analyzer, tmp_path):
+        # A newline in cmyk_profile must not forge extra report lines
+        info = replace(
+            self._info("plain.png"),
+            cmyk_profile="evil\nDominant Color: RGB(9, 9, 9)",
+        )
+        analyzer.save_analysis(tmp_path, info)
+        lines = (tmp_path / "plain.png_analysis.txt").read_text().split("\n")
+        assert not any(line.startswith("Dominant Color: RGB(9") for line in lines)
+        assert any("CMYK (evil Dominant Color: RGB(9, 9, 9)):" in line for line in lines)
 
     def test_comment_terminator_and_control_chars_stripped(self):
         # Filenames cannot contain '/', so */ is defense in depth; control
@@ -1447,11 +1605,35 @@ class TestExtractors:
             red_image,
             cmyk_profile=bundled_profile_path(),
         )
-        assert result.cmyk_profile == "ISOcoated_v2_eci.icc"
+        assert result.cmyk_profile == bundled_profile_path()
+
+    def test_same_basename_profiles_keep_distinct_identity(self, analyzer, red_image, tmp_path):
+        first = tmp_path / "one" / "ISOcoated_v2_eci.icc"
+        second = tmp_path / "two" / "ISOcoated_v2_eci.icc"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        with open(bundled_profile_path(), "rb") as profile_file:
+            profile_data = profile_file.read()
+        first.write_bytes(profile_data)
+        second.write_bytes(profile_data)
+        first_result = analyzer.analyze_image(red_image, cmyk_profile=first)
+        second_result = analyzer.analyze_image(red_image, cmyk_profile=second)
+        assert first_result.cmyk_profile == str(first)
+        assert second_result.cmyk_profile == str(second)
+        assert first_result.cmyk_profile != second_result.cmyk_profile
 
     def test_cmyk_method_device_naive(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image, cmyk_method="device_naive")
         assert result.colors[0].cmyk == (0, 100, 100, 0)
+        assert result.cmyk_profile == "device_naive formula, no ICC profile"
+
+    def test_device_naive_label_ignores_custom_profile(self, analyzer, red_image):
+        result = analyzer.analyze_image(
+            red_image,
+            cmyk_method="device_naive",
+            cmyk_profile=bundled_profile_path(),
+        )
+        assert result.cmyk_profile == "device_naive formula, no ICC profile"
 
     def test_cmyk_method_default_is_icc(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
@@ -1665,7 +1847,7 @@ class TestBehaviorLocks:
         )
         for name in ("a", "b"):
             data = json.loads((output_dir / f"{name}.png_analysis.json").read_text())
-            assert data["cmyk_profile"] == "ISOcoated_v2_eci.icc"
+            assert data["cmyk_profile"] == bundled_profile_path()
             # hsv_legacy harmony for red: cyan; for green: magenta
             assert data["colors"][0]["harmonies"]["complementary"] in (
                 [[0, 255, 255]],

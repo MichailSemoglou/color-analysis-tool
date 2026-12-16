@@ -13,6 +13,7 @@ from .color_spaces.converter import (
     CMYK,
     DEFAULT_CMYK_PROFILE,
     DEFAULT_CMYK_PROFILE_NAME,
+    DEVICE_NAIVE_CMYK_PROFILE_NAME,
     ColorConverter,
 )
 from .color_spaces.core import RGB
@@ -32,6 +33,7 @@ __all__ = [
     "CMYK",
     "DEFAULT_CMYK_PROFILE",
     "DEFAULT_CMYK_PROFILE_NAME",
+    "DEVICE_NAIVE_CMYK_PROFILE_NAME",
     "HARMONY_LIMIT",
     "RGB",
     "RGBA",
@@ -235,7 +237,9 @@ class ImageAnalyzer:
                 'oklch' (default) or 'hsv_legacy'.
             cmyk_profile: Optional path to a custom CMYK ICC profile used
                 for the CMYK values; defaults to the bundled FOGRA39
-                profile (ISO Coated v2).
+                profile (ISO Coated v2). The ImageInfo records the default
+                profile name, the supplied path for a custom profile, or
+                the device-naive label when no profile is used.
             cmyk_method: CMYK conversion method passed to ColorConverter:
                 'icc' (default) or 'device_naive' (the v1 formula).
             input_profile: Optional path to a source ICC profile. It overrides
@@ -373,13 +377,20 @@ class ImageAnalyzer:
                 )
             )
 
+        if cmyk_method == "device_naive":
+            cmyk_profile_name = DEVICE_NAIVE_CMYK_PROFILE_NAME
+        elif cmyk_profile:
+            cmyk_profile_name = str(Path(cmyk_profile))
+        else:
+            cmyk_profile_name = DEFAULT_CMYK_PROFILE_NAME
+
         return ImageInfo(
             filename=file_path.name,
             dimensions=dimensions,
             format=original_format,
             colors=colors,
             dominant_color=dominant_color,
-            cmyk_profile=(Path(cmyk_profile).name if cmyk_profile else DEFAULT_CMYK_PROFILE_NAME),
+            cmyk_profile=cmyk_profile_name,
             input_profile=input_profile_name,
             sort_by=sort_by,
         )

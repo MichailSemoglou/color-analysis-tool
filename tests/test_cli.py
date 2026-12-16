@@ -405,13 +405,14 @@ class TestEngineFlags:
             bundled_profile_path(),
         )
         data = json.loads((out / "red.png_analysis.json").read_text())
-        assert data["cmyk_profile"] == "ISOcoated_v2_eci.icc"
+        assert data["cmyk_profile"] == bundled_profile_path()
 
     def test_cmyk_method_flag(self, monkeypatch, red_image, tmp_path):
         out = tmp_path / "out"
         run_cli(monkeypatch, red_image, out, "-f", "json", "--cmyk-method", "device_naive")
         data = json.loads((out / "red.png_analysis.json").read_text())
         assert data["colors"][0]["cmyk"] == [0, 100, 100, 0]
+        assert data["cmyk_profile"] == "device_naive formula, no ICC profile"
 
     def test_invalid_cmyk_method_rejected(self, monkeypatch, red_image, tmp_path):
         with pytest.raises(SystemExit) as exc_info:
