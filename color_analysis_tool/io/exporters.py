@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import stat
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -127,8 +128,26 @@ def validate_sort_by(sort_by: object) -> str:
     return sort_by
 
 
+def _target_mode(target: Path) -> int:
+    """Return the permission mode for a staged replacement of target.
+
+    Existing destinations keep their permission bits. New destinations use
+    the standard file creation mode filtered by the process umask.
+    """
+    try:
+        return stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        return 0o666 & ~current_umask
+
+
 def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
     """Write several text files, staging them before replacing targets.
+
+    Existing destinations keep their permission bits, and new files respect
+    the process umask. Temporary files use a short prefix so long destination
+    names still fit within filesystem filename limits.
 
     Args:
         files: Pairs of destination path and text content.
@@ -139,12 +158,14 @@ def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
     staged: List[Tuple[str, Path]] = []
     try:
         for target, content in files:
+            mode = _target_mode(target)
             fd, tmp_name = tempfile.mkstemp(
-                dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+                dir=target.parent, prefix=".color-analysis-", suffix=".tmp"
             )
             staged.append((tmp_name, target))
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(content)
+            os.chmod(tmp_name, mode)
         for tmp_name, target in staged:
             os.replace(tmp_name, target)
     except BaseException:

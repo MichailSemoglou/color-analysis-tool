@@ -1,6 +1,8 @@
 """Tests for ImageAnalyzer using synthetic in-memory images."""
 
 import json
+import os
+import stat
 import subprocess
 import sys
 from dataclasses import replace
@@ -1139,6 +1141,51 @@ class TestSaveAnalysisValidation:
 
 
 class TestAtomicWrites:
+    def test_staging_uses_bounded_temp_prefix(self, analyzer, red_image, tmp_path, monkeypatch):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        real_mkstemp = exporters.tempfile.mkstemp
+        prefixes = []
+
+        def recording_mkstemp(*args, **kwargs):
+            prefixes.append(kwargs["prefix"])
+            return real_mkstemp(*args, **kwargs)
+
+        monkeypatch.setattr(exporters.tempfile, "mkstemp", recording_mkstemp)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        assert len(prefixes) == 3
+        assert all(prefix.startswith(".") and len(prefix) <= 32 for prefix in prefixes)
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX filename limits are 255 bytes")
+    def test_long_destination_name_fits_bounded_temp_prefix(self, tmp_path):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / ("a" * 251 + ".txt")
+        exporters._write_texts_atomic([(target, "content")])
+        assert target.read_text(encoding="utf-8") == "content"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_replace_preserves_existing_report_permissions(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        report = tmp_path / "red.png_analysis.txt"
+        report.chmod(0o640)
+        analyzer.save_analysis(tmp_path, info)
+        assert stat.S_IMODE(report.stat().st_mode) == 0o640
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_new_report_respects_process_umask(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        previous_umask = os.umask(0o027)
+        try:
+            analyzer.save_analysis(tmp_path, info)
+        finally:
+            os.umask(previous_umask)
+        report = tmp_path / "red.png_analysis.txt"
+        assert stat.S_IMODE(report.stat().st_mode) == 0o640
+
     def test_failed_replace_preserves_existing_report(
         self, analyzer, red_image, tmp_path, monkeypatch
     ):
