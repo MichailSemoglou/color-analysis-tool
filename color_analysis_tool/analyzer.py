@@ -502,7 +502,7 @@ class ImageAnalyzer:
         failed: List[Path] = []
         # sorted() gives a deterministic processing order across filesystems
         for file_path in tqdm(sorted(input_dir.rglob("*")), desc="Processing files"):
-            if file_path.suffix.lower() not in self.SUPPORTED_FORMATS:
+            if file_path.suffix.lower() not in self.SUPPORTED_FORMATS or not file_path.is_file():
                 continue
             total += 1
             logger.info(f"Processing {file_path}...")

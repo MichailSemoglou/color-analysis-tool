@@ -376,6 +376,18 @@ class TestBatchProcess:
 
         assert (output_dir / "sub" / "c.png_analysis.txt").exists()
 
+    def test_skips_directories_with_image_suffix(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        nested = input_dir / "archive.png"
+        nested.mkdir(parents=True)
+        Image.new("RGB", (5, 5), color=(0, 0, 255)).save(nested / "valid.jpg")
+
+        output_dir = tmp_path / "output"
+        result = analyzer.batch_process(input_dir, output_dir)
+
+        assert result == BatchResult(total=1, succeeded=1, failed=())
+        assert (output_dir / "archive.png" / "valid.jpg_analysis.txt").exists()
+
     def test_batch_json_output(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
         input_dir.mkdir()
