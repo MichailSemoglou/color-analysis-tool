@@ -48,13 +48,6 @@ __all__ = [
     "ImageInfo",
 ]
 
-# Guard against decompression bomb attacks. This intentionally retains
-# Pillow's default limit of ~179 MP rather than tightening it: the tool's
-# archival and design audience routinely processes high-resolution scans in
-# the 100-170 MP range, so a lower limit would reject legitimate input. The
-# explicit assignment keeps the limit stable if Pillow's default ever changes.
-Image.MAX_IMAGE_PIXELS = 178_956_970  # Pillow default, ~179 MP
-
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:

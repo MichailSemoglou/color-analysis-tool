@@ -1,6 +1,8 @@
 """Tests for ImageAnalyzer using synthetic in-memory images."""
 
 import json
+import subprocess
+import sys
 from dataclasses import replace
 from importlib import resources
 
@@ -1390,11 +1392,25 @@ class TestFilenameSanitization:
 
 
 class TestDecompressionBombGuard:
-    def test_max_image_pixels_is_set(self):
-        # Importing the analyzer module must configure the Pillow limit
-        import color_analysis_tool.analyzer  # noqa: F401
-
-        assert Image.MAX_IMAGE_PIXELS == 178_956_970
+    def test_import_does_not_change_max_image_pixels(self):
+        # The package must not mutate Pillow's global decompression-bomb
+        # limit at import time; a fresh interpreter detects import-time
+        # side effects that the already-imported test process cannot
+        code = (
+            "from PIL import Image; "
+            "before = Image.MAX_IMAGE_PIXELS; "
+            "import color_analysis_tool.analyzer; "
+            "import color_analysis_tool.cli; "
+            "assert Image.MAX_IMAGE_PIXELS == before, "
+            "(before, Image.MAX_IMAGE_PIXELS)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
     def test_oversized_image_returns_none(self, analyzer, red_image, monkeypatch):
         # DecompressionBombError is not an OSError subclass; without an
