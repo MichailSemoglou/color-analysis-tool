@@ -7,9 +7,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
-A command-line tool and Python library for extracting color palettes from images, computing color harmonies, and exporting the results as plain text, JSON, or design tokens. Palette extraction is deterministic k-means++ in OKLab (Ottosson 2020) with CIEDE2000 near-duplicate merging (Sharma, Wu, and Dalal 2005); harmonies rotate hue in OkLCh with CSS Color 4 gamut mapping. Built for computational color research, with deterministic output and methods validated against published reference data.
+A command-line tool and Python library for color-managed palette extraction, perceptual color difference, and accessibility contrast. Palette extraction runs deterministic k-means++ in OKLab (Ottosson 2020). Near-duplicate merging and distance queries default to CIEDE2000 (Sharma, Wu, and Dalal 2005), and the library distance API also accepts CAM16-UCS (Li et al. 2017). Built for computational color research, it reports WCAG 2.2 contrast and experimental APCA Lc values, and `color-analysis --verify-sources` reruns the published reference checks.
 
-v3.3.0 · released December 2026 · MIT
+v3.4.0 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -20,28 +20,28 @@ color-analysis photo.jpg output/
 
 ## Statement of Need
 
-Computational analysis of visual color is a foundational operation in digital humanities, computational aesthetics, design research, and cultural analytics, yet the tooling landscape forces practitioners into an uncomfortable choice: use JavaScript-first browser libraries (ColorThief, Vibrant.js) that resist integration with Python scientific stacks, or assemble ad hoc combinations of Pillow, NumPy, and custom scripts that are neither reproducible nor citable. Existing Python color extraction libraries provide palette extraction without the color-theory reasoning (harmonic relationships, multi-space conversions, design-token output) that designers, art historians, and accessibility researchers require as primary outputs.
+Color is a primary analytical variable in digital humanities, computational aesthetics, design research, and cultural analytics, yet reproducible image color analysis often depends on fragmented toolchains. Browser-oriented palette libraries concentrate on RGB extraction, while Python color-science libraries supply conversions and appearance models without an image-level palette workflow. Practitioners therefore combine quantization scripts, ad hoc CMYK conversion, and separate contrast checks. Such pipelines are difficult to version, audit, and cite, and they seldom handle ICC input profiles, perceptual color difference, and provenance consistently.
 
-The Image Color Analysis Tool addresses this gap by unifying color extraction, harmony computation, multi-space conversion, and design-token export into a single pip-installable Python library with a first-class CLI, deterministic palette extraction, and structured output formats. A researcher can characterize the complete color composition of an image corpus (dominant palette, perceptual harmonies, print-ready CMYK values, and CSS-ready design tokens) in a single reproducible command, and cite that operation with a persistent DOI.
+The Image Color Analysis Tool addresses this gap with a documented, deterministic pipeline for color-managed analysis in one pip-installable library and CLI. Embedded or explicit ICC profiles are transformed to sRGB before analysis, with the source profile recorded in reports and token metadata. Palette extraction clusters in OKLab (Ottosson 2020) with deterministic k-means++ and near-duplicate merging by CIEDE2000 (Sharma, Wu, and Dalal 2005), with CAM16-UCS (Li et al. 2017) available through the library distance API under declared viewing conditions. The tool reports WCAG 2.2 contrast ratios against white, black, and the dominant color alongside experimental APCA Lc values, generates fixed-offset OkLCh hue-rotation harmony candidates with CSS Color 4 gamut mapping, and performs ICC-based CMYK conversion (FOGRA39 by default, custom profiles supported). Schema-versioned JSON records software and input-profile provenance; plain-text reports, a pandas DataFrame API, and design-token exports (CSS custom properties, W3C Design Tokens, Tailwind CSS v4 `@theme`) support downstream research and design-system workflows. A researcher can process an image corpus in one batch command, cite the software through a persistent DOI, and rerun the published reference checks with `color-analysis --verify-sources`.
 
 ## Related projects
 
-color-analysis-tool is a research instrument for computational color science. The numerical core is validated against published reference data (the Sharma CIEDE2000 test set, Ottosson’s OKLab constants), and the palette engine is deterministic by construction. Methods are documented against their primary sources, so results can be replicated and checked. Designers are served through standards-track output in OkLCh per CSS Color 4: W3C Design Tokens, CSS custom properties, and Tailwind CSS v4 `@theme`. For interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client), see [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project built for design teams.
+color-analysis-tool is a research instrument for computational color science. CIEDE2000 (Sharma, Wu, and Dalal 2005) serves as the default color-difference formula, and CAM16-UCS (Li et al. 2017) is available under declared viewing conditions. Palette extraction clusters in OKLab (Ottosson 2020) and is deterministic by construction. Accessibility reports pair WCAG 2.2 contrast with experimental APCA Lc values. Each method is documented against its primary source. `color-analysis --verify-sources` reruns the published CIEDE2000, OKLab, WCAG 2.2, and APCA-W3 reference checks, so results can be replicated and checked. The tool also computes OkLCh harmonies, computes CMYK through ICC profiles (FOGRA39 by default), and exports W3C Design Tokens, CSS custom properties, and Tailwind CSS v4 `@theme`. For interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client), see [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project built for design teams.
 
 ## Features
 
 - **Perceptual Palette Extraction**: Deterministic k-means++ clustering in OKLab with coverage weights and near-duplicate merging at CIEDE2000 2.2; the library API also accepts `distance="cam16_ucs"`, and the v1 exact-counting pipeline remains available via `--extractor legacy`
-- **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, and OkLCh color formats
+- **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, OkLCh, CIELAB, and CIE XYZ color formats
 - **Perceptual Color Harmony**: Complementary, analogous, triadic, and tetradic harmonies by OkLCh hue rotation with CSS Color 4 gamut mapping; v1 HSV harmonies via `--harmony-engine hsv_legacy`
 - **Accessibility Report**: WCAG 2.2 contrast ratios (AA/AAA) against white, black, and the dominant color, plus experimental APCA Lc values, in text, JSON, and token outputs; the CSS custom-properties file carries the white and black ratios
-- **Color-Managed Ingestion**: Embedded and explicit ICC input profiles transformed to sRGB before analysis, with FOGRA39 decoding for untagged CMYK images and source-profile provenance in every output
+- **Color-Managed Ingestion**: Embedded and explicit ICC input profiles transformed to sRGB before analysis, with FOGRA39 decoding for untagged CMYK images and source-profile provenance in text, JSON, and design-token outputs
 - **On-Demand Source Verification**: `--verify-sources` reruns the published CIEDE2000, OKLab, WCAG 2.2, and APCA-W3 reference checks and reports the source versions used
-- **Print-Ready CMYK**: ICC-based conversion through the bundled FOGRA39 profile (ISO Coated v2); custom profiles via `--cmyk-profile`; the v1 formula remains as `device_naive`
+- **ICC-Managed CMYK**: ICC-based conversion through the bundled FOGRA39 profile (ISO Coated v2); custom profiles via `--cmyk-profile`; the v1 formula remains as `device_naive`
 - **Color Sorting Options**: `frequency` sorts by weight, `hue` by OkLCh hue, `saturation` by OkLCh chroma, and `brightness` by OkLCh lightness
 - **Automatic Palette Sizing**: Bounded palettes out of the box: high-color images are reduced to 32 colors automatically; use `--colors N` for explicit control or `--colors 0` to disable
 - **Dominant Color Detection**: Automatically identify the most prominent color
-- **Batch Processing**: Analyze multiple images recursively in directories, mirroring subdirectory structure
-- **Flexible Output**: Generate reports as plain text, structured JSON, or design-ready CSS tokens
+- **Batch Processing**: Analyze multiple images recursively in directories, mirroring subdirectory structure; returns a `BatchResult` summary with failed paths
+- **Flexible Output**: Generate reports as plain text, structured JSON, or design-ready CSS tokens; the Python API also returns a pandas DataFrame
 - **Design Token Export**: Output CSS custom properties (HEX and OkLCh), W3C Design Tokens JSON, and Tailwind CSS v4 `@theme` with `--format css`
 - **Format Support**: Works with PNG, JPG, TIFF, WebP, and PSD files
 - **Progress Tracking**: Visual progress bars for processing status
@@ -55,6 +55,14 @@ color-analysis-tool is a research instrument for computational color science. Th
 ```bash
 pip install color-analysis-tool
 ```
+
+### Optional pandas extra
+
+```bash
+pip install "color-analysis-tool[pandas]"
+```
+
+The extra enables `output_format='dataframe'` on `save_analysis`. The base install keeps Pillow and tqdm as its only runtime dependencies.
 
 ### From Source
 
@@ -87,8 +95,8 @@ pip install -e ".[dev]"
 The Dockerfile uses Python 3.13 and the resolved runtime versions in `requirements.lock`.
 
 ```bash
-docker build -t color-analysis-tool:3.3.0 .
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:3.3.0 /data/photo.jpg /data/output --format json
+docker build -t color-analysis-tool:3.4.0 .
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:3.4.0 /data/photo.jpg /data/output --format json
 ```
 
 The mount makes the current directory available as `/data`; input and output paths in the command refer to that mount.
@@ -97,7 +105,7 @@ The mount makes the current directory available as `/data`; input and output pat
 
 ### Color-managed input
 
-Embedded ICC profiles are transformed to the sRGB working space before pixel counting. Use `--input-profile PATH` or `input_profile=` to override an embedded profile or characterize an untagged scan. Untagged CMYK images use the bundled FOGRA39 profile; other untagged images are assumed to be sRGB. Alpha is preserved, and the source profile is recorded in every output.
+Embedded ICC profiles are transformed to the sRGB working space before pixel counting. Use `--input-profile PATH` or `input_profile=` to override an embedded profile or characterize an untagged scan. Untagged CMYK images use the bundled FOGRA39 profile; other untagged images are assumed to be sRGB. Alpha is preserved during ingestion: fully transparent pixels are excluded from the palette, and pixels with any nonzero alpha count with their original RGB channels rather than being blended against a background. The source profile is recorded in text, JSON, and design-token outputs; DataFrame color rows do not include provenance.
 
 ### Command Line Interface
 
@@ -158,25 +166,32 @@ from color_analysis_tool import ImageAnalyzer
 analyzer = ImageAnalyzer()
 
 # Analyze a single image with custom sorting
-image_info = analyzer.analyze_image('path/to/image.jpg', sort_by='hue')
+hue_info = analyzer.analyze_image('path/to/image.jpg', sort_by='hue')
 
 # Reduce to 32 colors before analysis (recommended for photos)
-image_info = analyzer.analyze_image('path/to/image.jpg', max_colors=32)
+photo_info = analyzer.analyze_image('path/to/photo.jpg', max_colors=32)
 
 # Override the embedded input profile or characterize an untagged scan
-image_info = analyzer.analyze_image('scan.tiff', input_profile='path/to/source.icc')
+scan_info = analyzer.analyze_image('scan.tiff', input_profile='path/to/source.icc')
 
-# Save as plain text (default)
-analyzer.save_analysis('output/directory', image_info)
+# Save as plain text (default); the stored sort_by is recorded automatically
+analyzer.save_analysis('output/directory', hue_info)
+
+# Override the recorded sort order explicitly
+analyzer.save_analysis('output/directory', photo_info, sort_by='brightness')
 
 # Save as JSON
-analyzer.save_analysis('output/directory', image_info, output_format='json')
+analyzer.save_analysis('output/directory', photo_info, output_format='json')
 
 # Export design tokens (writes _tokens.css, _tokens.json, _tailwind.css)
-analyzer.save_analysis('output/directory', image_info, output_format='css')
+analyzer.save_analysis('output/directory', scan_info, output_format='css')
 
-# Process multiple images recursively
-analyzer.batch_process('input/directory', 'output/directory', sort_by='frequency')
+# Return the palette as a pandas DataFrame (requires the pandas extra, writes no files)
+palette_df = analyzer.save_analysis('output/directory', scan_info, output_format='dataframe')
+
+# Process multiple images recursively; returns a BatchResult summary
+result = analyzer.batch_process('input/directory', 'output/directory', sort_by='frequency')
+print(f"Wrote {result.succeeded} of {result.total} reports; failed: {result.failed}")
 
 # Batch with palette reduction and JSON output
 analyzer.batch_process('input/directory', 'output/directory', max_colors=64, output_format='json')
@@ -184,6 +199,17 @@ analyzer.batch_process('input/directory', 'output/directory', max_colors=64, out
 # Batch with design token export
 analyzer.batch_process('input/directory', 'output/directory', max_colors=32, output_format='css')
 ```
+
+#### DataFrame output
+
+With the optional `pandas` extra installed, `output_format='dataframe'` returns a `pd.DataFrame` and writes no files. Each row is one palette color. Columns are grouped by prefix: `rgb_*`, `cmyk_*`, `oklab_*`, `oklch_*`, `lab_*`, `xyz_*`, `wcag_*`, and `apca_*`, alongside `hex` and `weight`. For example, `wcag_on_white_ratio`, `wcag_on_black_aa`, `wcag_vs_dominant_aaa`, `apca_on_white`, and `apca_on_black`. The `wcag_vs_dominant_*` columns are null for the dominant color itself and when a color has no contrast report.
+
+```python
+palette_df = analyzer.save_analysis('output/directory', photo_info, output_format='dataframe')
+print(palette_df[['hex', 'weight', 'oklch_l', 'oklch_c', 'oklch_h', 'lab_l', 'xyz_y']])
+```
+
+Harmonies are variable-length lists and remain on `ColorInfo.harmonies` rather than the tabular schema. `batch_process` accepts the file-based formats only (`txt`, `json`, and `css`). It validates its options and the input directory before processing, continues past per-file failures, and returns a `BatchResult` listing failed paths. The CLI exits with status 1 when any batch file fails or no supported images are found.
 
 #### Working with Analysis Results
 
@@ -206,7 +232,10 @@ for color in image_info.colors[:10]:  # Top 10 colors
 
 # Use utility classes directly (static methods - no instantiation needed)
 cmyk = ColorConverter.rgb_to_cmyk(255, 128, 64)  # ICC, FOGRA39
+oklab = ColorConverter.rgb_to_oklab((255, 128, 64))
 oklch = ColorConverter.rgb_to_oklch((255, 128, 64))
+lab = ColorConverter.rgb_to_lab((255, 128, 64))  # CIELAB, D65
+xyz = ColorConverter.rgb_to_xyz((255, 128, 64))  # CIE XYZ, D65, Y normalized to 1
 harmonies = ColorHarmony.find_harmonies((255, 128, 64))
 
 # Compare colors with CIEDE2000 (default) or CAM16-UCS under declared viewing conditions
@@ -233,6 +262,7 @@ The tool generates a detailed analysis file for each image with the following in
 - WCAG 2.2 contrast ratios and experimental APCA Lc values
 - Color harmonies for each major color
 - Design tokens (CSS, W3C, Tailwind v4) when using `--format css`
+- A pandas DataFrame with flattened palette and contrast columns when using `output_format='dataframe'` from the Python API
 
 **Plain text output** (`-f txt`, default):
 
@@ -281,7 +311,7 @@ Color #2:
 ```json
 {
   "schema_version": "1.0",
-  "software_version": "3.3.0",
+  "software_version": "3.4.0",
   "filename": "example.png",
   "dimensions": { "width": 100, "height": 100 },
   "format": "PNG",
@@ -335,11 +365,11 @@ Color #2:
 /* 4 colors, sorted by frequency */
 /* Input profile: sRGB */
 :root {
-  --color-1: #2a9d8f; /* RGB(42, 157, 143) · 25.0% */
+  --color-1: #2a9d8f; /* RGB(42, 157, 143) | 25.0% */
   --color-1-oklch: oklch(0.6304 0.1013 183.0314);
   --color-1-contrast-on-white: 3.32;
   --color-1-contrast-on-black: 6.32;
-  --color-2: #3a7bd5; /* RGB(58, 123, 213) · 25.0% */
+  --color-2: #3a7bd5; /* RGB(58, 123, 213) | 25.0% */
   --color-2-oklch: oklch(0.5862 0.1533 257.2335);
   --color-2-contrast-on-white: 4.22;
   --color-2-contrast-on-black: 4.97;
@@ -360,7 +390,7 @@ Color #2:
     "color-1": {
       "$type": "color",
       "$value": "#2a9d8f",
-      "$description": "RGB(42, 157, 143) · 25.0% of image",
+      "$description": "RGB(42, 157, 143) | 25.0% of image",
       "$extensions": {
         "com.color-analysis-tool": {
           "oklch": "oklch(0.6304 0.1013 183.0314)",
@@ -401,52 +431,11 @@ Color #2:
 - Python 3.11 or higher
 - Pillow >= 13.0.0 (with LittleCMS support for ICC conversion, bundled in the official wheels)
 - tqdm >= 4.65.0
+- pandas >= 2.0.0 (optional, for DataFrame output; install with `color-analysis-tool[pandas]`)
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request. For major changes, please open an issue first to discuss what you would like to change.
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
-
-### Development Setup
-
-1. Clone your fork:
-
-```bash
-git clone https://github.com/MichailSemoglou/color-analysis-tool.git
-cd color-analysis-tool
-```
-
-2. Set up development environment:
-
-```bash
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -e ".[dev]"
-```
-
-3. Run tests:
-
-```bash
-pytest
-```
-
-4. Format code:
-
-```bash
-black color_analysis_tool/
-isort color_analysis_tool/
-```
-
-5. Type checking:
-
-```bash
-mypy color_analysis_tool/
-```
+Contributions are welcome. For major changes, open an issue first to discuss what you would like to change. Development setup, documentation conventions, and the pull request process are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citation
 
@@ -458,7 +447,7 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {3.3.0},
+  version      = {3.4.0},
   year         = {2026},
   url          = {https://github.com/MichailSemoglou/color-analysis-tool},
   doi          = {10.5281/zenodo.25236942}
