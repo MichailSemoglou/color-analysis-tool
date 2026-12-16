@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 
 from PIL import Image
 from tqdm import tqdm
@@ -13,6 +13,7 @@ from .color_spaces.converter import (
     CMYK,
     DEFAULT_CMYK_PROFILE,
     DEFAULT_CMYK_PROFILE_NAME,
+    DEVICE_NAIVE_CMYK_PROFILE_NAME,
     ColorConverter,
 )
 from .color_spaces.core import RGB
@@ -32,12 +33,14 @@ __all__ = [
     "CMYK",
     "DEFAULT_CMYK_PROFILE",
     "DEFAULT_CMYK_PROFILE_NAME",
+    "DEVICE_NAIVE_CMYK_PROFILE_NAME",
     "HARMONY_LIMIT",
     "RGB",
     "RGBA",
     "VALID_CMYK_METHODS",
     "VALID_EXTRACTORS",
     "VALID_SORT_OPTIONS",
+    "BatchResult",
     "ColorConverter",
     "ColorHarmony",
     "ColorInfo",
@@ -45,18 +48,14 @@ __all__ = [
     "ImageInfo",
 ]
 
-# Guard against decompression bomb attacks. This intentionally retains
-# Pillow's default limit of ~179 MP rather than tightening it: the tool's
-# archival and design audience routinely processes high-resolution scans in
-# the 100-170 MP range, so a lower limit would reject legitimate input. The
-# explicit assignment keeps the limit stable if Pillow's default ever changes.
-Image.MAX_IMAGE_PIXELS = 178_956_970  # Pillow default, ~179 MP
-
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 RGBA = Tuple[int, int, int, int]
 
-VALID_SORT_OPTIONS = {"frequency", "hue", "saturation", "brightness"}
+VALID_SORT_OPTIONS: set[str] = exporters.VALID_SORT_OPTIONS
 
 # Palette extraction engines: perceptual OKLab clustering (v2 default)
 # or the v1 exact-counting pipeline
@@ -74,6 +73,37 @@ HARMONY_LIMIT = 50
 # (clustering under the perceptual extractor, quantization under legacy)
 AUTO_PALETTE_THRESHOLD = 256
 AUTO_PALETTE_SIZE = 32
+
+
+def _validate_analysis_options(
+    sort_by: str,
+    max_colors: Union[int, str],
+    extractor: str,
+    harmony_engine: str,
+    cmyk_method: str,
+) -> None:
+    """Validate analysis options shared by analyze_image and batch_process."""
+    exporters.validate_sort_by(sort_by)
+    if isinstance(max_colors, str):
+        if max_colors != "auto":
+            raise ValueError(f"max_colors must be 'auto' or an integer 0-256, got {max_colors!r}")
+    elif (
+        isinstance(max_colors, bool)
+        or not isinstance(max_colors, int)
+        or not 0 <= max_colors <= 256
+    ):
+        raise ValueError(f"max_colors must be between 0 and 256, got {max_colors!r}")
+    if extractor not in VALID_EXTRACTORS:
+        raise ValueError(f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}")
+    if harmony_engine not in ColorHarmony.VALID_ENGINES:
+        raise ValueError(
+            f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, "
+            f"got {harmony_engine!r}"
+        )
+    if cmyk_method not in VALID_CMYK_METHODS:
+        raise ValueError(
+            f"cmyk_method must be one of {VALID_CMYK_METHODS}, " f"got {cmyk_method!r}"
+        )
 
 
 @dataclass
@@ -114,10 +144,13 @@ class ImageInfo:
         format: Image file format (e.g., 'JPEG', 'PNG')
         colors: List of ColorInfo objects for all colors in the image
         dominant_color: RGB values of the highest-weight color
-        cmyk_profile: Display name of the ICC profile behind the CMYK
-            values; defaults to the bundled FOGRA39 profile name
+        cmyk_profile: Label of the ICC profile behind the CMYK values:
+            defaults to the bundled FOGRA39 profile name, records the
+            supplied path for a custom profile, or the device-naive label
+            when no profile is used
         input_profile: Display name of the source ICC profile used during
             ingestion; defaults to the assumed sRGB working space
+        sort_by: Sorting criterion used when the palette was analyzed
     """
 
     filename: str
@@ -127,6 +160,22 @@ class ImageInfo:
     dominant_color: Optional[RGB] = None
     cmyk_profile: str = DEFAULT_CMYK_PROFILE_NAME
     input_profile: str = "sRGB"
+    sort_by: str = "frequency"
+
+
+@dataclass
+class BatchResult:
+    """Summary of a batch_process run.
+
+    Attributes:
+        total: Number of supported image files found
+        succeeded: Number of files analyzed and written
+        failed: File paths skipped because analysis or saving failed
+    """
+
+    total: int
+    succeeded: int
+    failed: Tuple[Path, ...] = ()
 
 
 class ImageAnalyzer:
@@ -181,7 +230,9 @@ class ImageAnalyzer:
                 'oklch' (default) or 'hsv_legacy'.
             cmyk_profile: Optional path to a custom CMYK ICC profile used
                 for the CMYK values; defaults to the bundled FOGRA39
-                profile (ISO Coated v2).
+                profile (ISO Coated v2). The ImageInfo records the default
+                profile name, the supplied path for a custom profile, or
+                the device-naive label when no profile is used.
             cmyk_method: CMYK conversion method passed to ColorConverter:
                 'icc' (default) or 'device_naive' (the v1 formula).
             input_profile: Optional path to a source ICC profile. It overrides
@@ -195,7 +246,7 @@ class ImageAnalyzer:
             empty colors list and dominant_color=None.
 
         Raises:
-            ValueError: If sort_by is not a recognised sort option, if
+            ValueError: If sort_by is not a recognized sort option, if
                 max_colors is neither 'auto' nor an integer in 0-256, if
                 extractor is not 'perceptual' or 'legacy', if
                 harmony_engine is not 'oklch' or 'hsv_legacy', or if
@@ -205,30 +256,13 @@ class ImageAnalyzer:
             RuntimeError: If managed ingestion requires unavailable LittleCMS
                 support.
         """
-        if sort_by not in VALID_SORT_OPTIONS:
-            raise ValueError(f"sort_by must be one of {VALID_SORT_OPTIONS}, got {sort_by!r}")
-        if isinstance(max_colors, str):
-            if max_colors != "auto":
-                raise ValueError(
-                    f"max_colors must be 'auto' or an integer 0-256, got {max_colors!r}"
-                )
-        elif (
-            isinstance(max_colors, bool)
-            or not isinstance(max_colors, int)
-            or not 0 <= max_colors <= 256
-        ):
-            raise ValueError(f"max_colors must be between 0 and 256, got {max_colors!r}")
-        if extractor not in VALID_EXTRACTORS:
-            raise ValueError(f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}")
-        if harmony_engine not in ColorHarmony.VALID_ENGINES:
-            raise ValueError(
-                f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, "
-                f"got {harmony_engine!r}"
-            )
-        if cmyk_method not in VALID_CMYK_METHODS:
-            raise ValueError(
-                f"cmyk_method must be one of {VALID_CMYK_METHODS}, " f"got {cmyk_method!r}"
-            )
+        _validate_analysis_options(
+            sort_by=sort_by,
+            max_colors=max_colors,
+            extractor=extractor,
+            harmony_engine=harmony_engine,
+            cmyk_method=cmyk_method,
+        )
 
         file_path = Path(file_path)
         try:
@@ -336,43 +370,61 @@ class ImageAnalyzer:
                 )
             )
 
+        if cmyk_method == "device_naive":
+            cmyk_profile_name = DEVICE_NAIVE_CMYK_PROFILE_NAME
+        elif cmyk_profile:
+            cmyk_profile_name = str(Path(cmyk_profile))
+        else:
+            cmyk_profile_name = DEFAULT_CMYK_PROFILE_NAME
+
         return ImageInfo(
             filename=file_path.name,
             dimensions=dimensions,
             format=original_format,
             colors=colors,
             dominant_color=dominant_color,
-            cmyk_profile=(Path(cmyk_profile).name if cmyk_profile else DEFAULT_CMYK_PROFILE_NAME),
+            cmyk_profile=cmyk_profile_name,
             input_profile=input_profile_name,
+            sort_by=sort_by,
         )
 
     def save_analysis(
         self,
         output_dir: Union[str, Path],
         image_info: ImageInfo,
-        sort_by: str = "frequency",
+        sort_by: Optional[str] = None,
         output_format: str = "txt",
         input_base: Optional[Path] = None,
         file_path: Optional[Path] = None,
-    ) -> None:
-        """Save analysis results to a file.
+    ) -> Optional["pd.DataFrame"]:
+        """Save analysis results to a file or return a DataFrame.
 
         Args:
             output_dir: Root directory where analysis files will be saved.
+                Unused when output_format is 'dataframe'; no files are written.
             image_info: ImageInfo object containing analysis results.
-            sort_by: The sorting criterion used (recorded in the output).
-            output_format: Output format - 'txt' (default), 'json', or 'css'.
-                'css' emits three files: a CSS custom-properties stylesheet,
-                a W3C Design Token JSON file, and a Tailwind CSS v4 @theme file.
+            sort_by: The sorting criterion recorded in the output. Defaults
+                to the criterion stored in image_info.sort_by.
+            output_format: Output format - 'txt' (default), 'json', 'css', or
+                'dataframe'. 'css' emits three files: a CSS custom-properties
+                stylesheet, a W3C Design Token JSON file, and a Tailwind CSS v4
+                @theme file. 'dataframe' returns a pandas DataFrame with one
+                row per color and writes no files.
             input_base: Base input directory used to mirror subdirectory
                 structure inside output_dir for batch processing.
             file_path: Original file path; used with input_base to compute
                 the relative subdirectory for output.
 
+        Returns:
+            A pandas DataFrame for output_format='dataframe'; otherwise None.
+
         Raises:
-            ValueError: If output_format is not recognised.
+            ValueError: If output_format is not recognized or sort_by is not
+                a supported sort option.
+            ImportError: If output_format='dataframe' and pandas is not
+                installed.
         """
-        exporters.save_analysis(
+        return exporters.save_analysis(
             output_dir,
             image_info,
             sort_by=sort_by,
@@ -393,7 +445,7 @@ class ImageAnalyzer:
         cmyk_profile: Optional[Union[str, Path]] = None,
         cmyk_method: str = "icc",
         input_profile: Optional[Union[str, Path]] = None,
-    ) -> None:
+    ) -> BatchResult:
         """Process all supported images in a directory recursively.
 
         Args:
@@ -410,34 +462,82 @@ class ImageAnalyzer:
             cmyk_method: CMYK conversion method, as in analyze_image.
             input_profile: Optional source ICC profile applied to every image,
                 as in analyze_image.
+
+        Returns:
+            BatchResult summary with the number of supported files found,
+            files written, and the paths that failed analysis or saving.
+            Files that cannot be analyzed are skipped so the batch continues.
+
+        Raises:
+            ValueError: If output_format is 'dataframe', if output_format is
+                not a supported format, or if any analysis option is invalid.
+            FileNotFoundError: If input_dir does not exist.
+            NotADirectoryError: If input_dir is not a directory.
         """
+        if output_format == "dataframe":
+            raise ValueError(
+                "output_format='dataframe' is only supported by save_analysis; "
+                "use 'json' for batch processing"
+            )
+        if output_format not in exporters.VALID_OUTPUT_FORMATS:
+            raise ValueError(
+                f"output_format must be one of {{'txt', 'json', 'css'}}, got {output_format!r}"
+            )
+        _validate_analysis_options(
+            sort_by=sort_by,
+            max_colors=max_colors,
+            extractor=extractor,
+            harmony_engine=harmony_engine,
+            cmyk_method=cmyk_method,
+        )
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
+        if not input_dir.exists():
+            raise FileNotFoundError(f"Input directory does not exist: {input_dir}")
+        if not input_dir.is_dir():
+            raise NotADirectoryError(f"Input path is not a directory: {input_dir}")
 
+        total = 0
+        succeeded = 0
+        failed: List[Path] = []
         # sorted() gives a deterministic processing order across filesystems
         for file_path in tqdm(sorted(input_dir.rglob("*")), desc="Processing files"):
-            if file_path.suffix.lower() in self.SUPPORTED_FORMATS:
-                logger.info(f"Processing {file_path}...")
-                image_info = self.analyze_image(
-                    file_path,
+            if file_path.suffix.lower() not in self.SUPPORTED_FORMATS or not file_path.is_file():
+                continue
+            total += 1
+            logger.info(f"Processing {file_path}...")
+            image_info = self.analyze_image(
+                file_path,
+                sort_by=sort_by,
+                max_colors=max_colors,
+                extractor=extractor,
+                harmony_engine=harmony_engine,
+                cmyk_profile=cmyk_profile,
+                cmyk_method=cmyk_method,
+                input_profile=input_profile,
+            )
+            if image_info is None:
+                failed.append(file_path)
+                continue
+            try:
+                self.save_analysis(
+                    output_dir,
+                    image_info,
                     sort_by=sort_by,
-                    max_colors=max_colors,
-                    extractor=extractor,
-                    harmony_engine=harmony_engine,
-                    cmyk_profile=cmyk_profile,
-                    cmyk_method=cmyk_method,
-                    input_profile=input_profile,
+                    output_format=output_format,
+                    input_base=input_dir,
+                    file_path=file_path,
                 )
-                if image_info:
-                    try:
-                        self.save_analysis(
-                            output_dir,
-                            image_info,
-                            sort_by=sort_by,
-                            output_format=output_format,
-                            input_base=input_dir,
-                            file_path=file_path,
-                        )
-                    except OSError as exc:
-                        # Skip the failed file instead of aborting the batch
-                        logger.error(f"Error saving analysis for {file_path}: {exc}")
+            except OSError as exc:
+                # Skip the failed file instead of aborting the batch
+                logger.error(f"Error saving analysis for {file_path}: {exc}")
+                failed.append(file_path)
+                continue
+            succeeded += 1
+
+        if failed:
+            logger.warning(
+                f"{len(failed)} of {total} files failed: "
+                f"{', '.join(str(path) for path in failed)}"
+            )
+        return BatchResult(total=total, succeeded=succeeded, failed=tuple(failed))

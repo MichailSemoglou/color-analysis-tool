@@ -7,8 +7,8 @@ receive patches.
 
 | Version | Supported |
 | ------- | --------- |
-| 3.3.x   | Yes       |
-| < 3.3   | No        |
+| 3.4.x   | Yes       |
+| < 3.4   | No        |
 
 ## Reporting a Vulnerability
 
@@ -26,9 +26,10 @@ on the main branch and released with the next patch.
 - The tool parses untrusted image files through Pillow. Keep Pillow current:
   the dependency floor is raised when a security fix lands, and CI runs
   `pip-audit` on every push and pull request.
-- Decompression-bomb protection is configured via `Image.MAX_IMAGE_PIXELS`
-  with a limit of ~179 MP (178,956,970 pixels). Images above twice that
-  (~358 MP) are rejected and skipped.
+- Decompression-bomb protection uses Pillow's default `Image.MAX_IMAGE_PIXELS`
+  of 89,478,485 pixels (~89 MP): larger images trigger a warning, and images
+  above twice that limit (~179 MP) raise `DecompressionBombError` and are
+  skipped. The package does not change Pillow's global limit on import.
 - Batch processing follows filesystem symlinks. Only analyze directories
   from sources you trust.
 - Filenames are sanitized before they are embedded in generated reports,

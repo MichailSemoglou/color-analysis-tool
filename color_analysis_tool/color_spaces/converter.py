@@ -1,5 +1,7 @@
 """Color conversion utilities and ICC-based CMYK conversion."""
 
+from __future__ import annotations
+
 import io
 from functools import lru_cache
 from importlib import resources as importlib_resources
@@ -17,7 +19,7 @@ except ImportError:  # pragma: no cover - Pillow wheels always bundle lcms
     _HAS_IMAGECMS = False
 
 from . import core as color_spaces
-from .core import RGB
+from .core import RGB, _validate_rgb
 
 CMYK = Tuple[int, int, int, int]
 
@@ -29,13 +31,8 @@ DEFAULT_CMYK_PROFILE = "ISOcoated_v2_eci.icc"
 # Display name recorded in outputs for the default CMYK conversion
 DEFAULT_CMYK_PROFILE_NAME = "FOGRA39 (ISO Coated v2)"
 
-
-def _validate_rgb(rgb: Tuple[int, ...], func_name: str) -> None:
-    """Raise ValueError unless rgb holds exactly three channels in 0-255."""
-    if len(rgb) != 3 or not all(
-        isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255 for v in rgb
-    ):
-        raise ValueError(f"{func_name} expects three channel values in 0-255, got {rgb!r}")
+# Recorded in outputs when device_naive performs the conversion without a profile
+DEVICE_NAIVE_CMYK_PROFILE_NAME = "device_naive formula, no ICC profile"
 
 
 class ColorConverter:
@@ -65,9 +62,11 @@ class ColorConverter:
             RGB tuple of (red, green, blue) values (0-255)
 
         Raises:
-            ValueError: If the string is not a valid 3- or 6-digit
-                hexadecimal color.
+            ValueError: If hex_color is not a string or is not a valid 3- or
+                6-digit hexadecimal color.
         """
+        if not isinstance(hex_color, str):
+            raise ValueError(f"Invalid hex color {hex_color!r}: expected a string")
         value = hex_color.removeprefix("#")
         if len(value) == 3:
             # Expand CSS shorthand, e.g. 'f53' -> 'ff5533'
@@ -159,14 +158,14 @@ class ColorConverter:
         rgbs = list(colors)
         for rgb in rgbs:
             _validate_rgb(rgb, "rgb_to_cmyk_batch")
-        if method == "device_naive":
-            return [ColorConverter._rgb_to_cmyk_naive(r, g, b) for r, g, b in rgbs]
-        if method != "icc":
+        if method not in {"icc", "device_naive"}:
             raise ValueError(f"method must be 'icc' or 'device_naive', got {method!r}")
-        if not _HAS_IMAGECMS:
-            raise RuntimeError("ICC conversion requires Pillow with LittleCMS (ImageCms) support")
         if not rgbs:
             return []
+        if method == "device_naive":
+            return [ColorConverter._rgb_to_cmyk_naive(r, g, b) for r, g, b in rgbs]
+        if not _HAS_IMAGECMS:
+            raise RuntimeError("ICC conversion requires Pillow with LittleCMS (ImageCms) support")
         transform = ColorConverter._cmyk_transform(str(profile) if profile is not None else None)
         strip = Image.new("RGB", (len(rgbs), 1))
         strip.putdata(rgbs)
@@ -185,7 +184,7 @@ class ColorConverter:
 
     @staticmethod
     @lru_cache(maxsize=4)
-    def _cmyk_transform(profile_path: Optional[str]):
+    def _cmyk_transform(profile_path: Optional[str]) -> ImageCms.ImageCmsTransform:
         """Build (and cache) the sRGB -> CMYK profile transform."""
         if profile_path is None:
             data = (

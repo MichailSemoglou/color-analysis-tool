@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .color_spaces import RGB, relative_luminance
+from .color_spaces.core import _validate_rgb
 
 # WCAG 2.2 thresholds for normal text (SC 1.4.3, SC 1.4.6)
 WCAG_AA_NORMAL = 4.5
@@ -81,7 +82,13 @@ def wcag_contrast(rgb1: RGB, rgb2: RGB) -> float:
 
     Returns:
         Contrast ratio in 1.0-21.0, symmetric in its arguments
+
+    Raises:
+        ValueError: If either color does not hold three channel values
+            in 0-255.
     """
+    _validate_rgb(rgb1, "wcag_contrast")
+    _validate_rgb(rgb2, "wcag_contrast")
     lum1 = relative_luminance(rgb1)
     lum2 = relative_luminance(rgb2)
     lighter, darker = max(lum1, lum2), min(lum1, lum2)
@@ -116,7 +123,13 @@ def apca_contrast(text_rgb: RGB, background_rgb: RGB) -> float:
         Lc value scaled by 100. Positive for dark text on a light
         background, negative for light text on a dark background; 0.0
         when the pair is below the APCA minimum luminance difference
+
+    Raises:
+        ValueError: If either color does not hold three channel values
+            in 0-255.
     """
+    _validate_rgb(text_rgb, "apca_contrast")
+    _validate_rgb(background_rgb, "apca_contrast")
     text_y = _apca_soft_clamp(_apca_luminance(text_rgb))
     bg_y = _apca_soft_clamp(_apca_luminance(background_rgb))
 
@@ -133,7 +146,21 @@ def apca_contrast(text_rgb: RGB, background_rgb: RGB) -> float:
 
 
 def contrast_against(rgb: RGB, background: RGB) -> ContrastAgainst:
-    """WCAG 2.2 and APCA contrast of one color against a background."""
+    """WCAG 2.2 and APCA contrast of one color against a background.
+
+    Args:
+        rgb: RGB color to score
+        background: RGB background color
+
+    Returns:
+        ContrastAgainst with WCAG 2.2 and APCA measurements
+
+    Raises:
+        ValueError: If either color does not hold three channel values
+            in 0-255.
+    """
+    _validate_rgb(rgb, "contrast_against")
+    _validate_rgb(background, "contrast_against")
     ratio = wcag_contrast(rgb, background)
     return ContrastAgainst(
         background=background,
@@ -154,7 +181,14 @@ def contrast_report(rgb: RGB, dominant: Optional[RGB] = None) -> ContrastReport:
 
     Returns:
         ContrastReport with the three standard comparisons
+
+    Raises:
+        ValueError: If rgb or dominant does not hold three channel values
+            in 0-255.
     """
+    _validate_rgb(rgb, "contrast_report")
+    if dominant is not None:
+        _validate_rgb(dominant, "contrast_report")
     white: RGB = (255, 255, 255)
     black: RGB = (0, 0, 0)
     vs_dominant = None

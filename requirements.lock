@@ -1,4 +1,4 @@
-# Runtime dependencies resolved for color-analysis-tool 3.3.0.
+# Runtime dependencies resolved for color-analysis-tool 3.4.0.
 # Refresh from a clean installation and test with each release.
 Pillow==13.0.0
 tqdm==4.70.1

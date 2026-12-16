@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-16
+
+### Added
+
+- `save_analysis(..., output_format='dataframe')` returns a pandas DataFrame with one row per palette color and flat RGB, CMYK, weight, OKLab, OkLCh, CIELAB, CIE XYZ, WCAG 2.2, and APCA columns; no files are written
+- `pandas` is an optional dependency, installable with `pip install "color-analysis-tool[pandas]"`; the base install keeps Pillow and tqdm as its only runtime requirements
+- `batch_process` raises `ValueError` for `output_format='dataframe'`, which is only available from the single-image `save_analysis` call
+- `batch_process` returns a `BatchResult` summary, exported from the top-level package, with the number of supported files found, files written, and failed paths; it validates its options and input directory up front and raises `FileNotFoundError` or `NotADirectoryError` before processing
+- `ImageInfo.sort_by` records the sorting criterion used during analysis; `save_analysis` defaults to it when `sort_by` is omitted
+- `DEVICE_NAIVE_CMYK_PROFILE_NAME` labels outputs produced without an ICC profile
+
+### Changed
+
+- `save_analysis` validates `sort_by` before writing any files and raises `ValueError` for unsupported values, closing a path for arbitrary values to reach CSS, text, and JSON output
+- `ImageInfo.cmyk_profile` records the full supplied path for a custom profile instead of only its basename, and reports the device-naive label when `cmyk_method='device_naive'`
+- CSS custom-property and design-token outputs use ASCII separators and comments
+- Text, JSON, and design-token exports stage content in temporary files and replace destinations with atomic renames; CSS export stages all three files before replacing any target
+- The package no longer changes Pillow's global `Image.MAX_IMAGE_PIXELS` on import; Pillow's default limit applies
+- `normalize_oklch` rounds hues and wraps values that round to 360 degrees back to 0
+- `extract_palette` validates `k` and pixel counts, ignores zero-count entries, and returns an empty palette when no positive counts remain
+- `wcag_contrast`, `apca_contrast`, `contrast_against`, `contrast_report`, `relative_luminance`, and the `color_spaces` conversion functions validate RGB input and raise `ValueError` for malformed channels
+- `rgb_to_cmyk_batch` rejects unknown methods with `ValueError` and returns an empty list for empty input before requiring LittleCMS or an ICC profile
+- `batch_process` continues after per-file failures and records them in `BatchResult.failed`; the CLI exits with status 1 when any file fails or no supported images are found, and with status 130 on interrupt
+- CLI `--verbose` logs a traceback for unexpected errors
+
+### Fixed
+
+- `hex_to_rgb` raises `ValueError` for non-string input
+- `_subsample` no longer divides by zero when a pixel count is zero
+- Text output sanitizes the recorded CMYK profile label before embedding it in reports
+- Fixed the package docstring color-space list to include CIELAB and CIE XYZ
+
 ## [3.3.0] - 2026-12-15
 
 ### Added
@@ -229,6 +261,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[3.4.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.0.1...v3.1.0

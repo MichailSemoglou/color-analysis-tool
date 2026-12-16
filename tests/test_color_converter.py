@@ -68,6 +68,11 @@ class TestHexToRgb:
         with pytest.raises(ValueError, match="Invalid hex color"):
             ColorConverter.hex_to_rgb("#gggggg")
 
+    @pytest.mark.parametrize("value", [None, 123, b"#ffffff", ["#fff"]])
+    def test_non_string_raises(self, value):
+        with pytest.raises(ValueError, match="Invalid hex color"):
+            ColorConverter.hex_to_rgb(value)
+
 
 class TestRgbToCmykDeviceNaive:
     """The pre-v2 formula, retained explicitly as method='device_naive'."""
@@ -181,6 +186,13 @@ class TestRgbToCmykBatch:
 
     def test_empty_list(self):
         assert ColorConverter.rgb_to_cmyk_batch([]) == []
+
+    def test_empty_list_ignores_profile(self):
+        assert ColorConverter.rgb_to_cmyk_batch([], profile="/nonexistent/profile.icc") == []
+
+    def test_empty_list_still_validates_method(self):
+        with pytest.raises(ValueError, match="method"):
+            ColorConverter.rgb_to_cmyk_batch([], method="magic")
 
     def test_validation(self):
         with pytest.raises(ValueError, match="0-255"):

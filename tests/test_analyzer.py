@@ -1,14 +1,26 @@
 """Tests for ImageAnalyzer using synthetic in-memory images."""
 
 import json
+import os
+import stat
+import subprocess
+import sys
+from dataclasses import replace
 from importlib import resources
 
 import jsonschema
+import pandas as pd
 import pytest
 from PIL import Image, ImageCms
 
 from color_analysis_tool import __version__
-from color_analysis_tool.analyzer import ColorConverter, ColorInfo, ImageAnalyzer, ImageInfo
+from color_analysis_tool.analyzer import (
+    BatchResult,
+    ColorConverter,
+    ColorInfo,
+    ImageAnalyzer,
+    ImageInfo,
+)
 
 from .helpers import bundled_profile_path, srgb_profile_bytes
 
@@ -69,6 +81,14 @@ def high_color_image(tmp_path):
     path = tmp_path / "high_color.png"
     img.save(path)
     return path
+
+
+def _symlink_or_skip(link, target, *, target_is_directory=False):
+    """Create a symlink or skip where the platform refuses it."""
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
 
 
 # ── analyze_image ────────────────────────────────────────────────────────────
@@ -132,6 +152,16 @@ class TestAnalyzeImage:
         with pytest.raises(ValueError, match="sort_by"):
             analyzer.analyze_image(red_image, sort_by="luminance")
 
+    @pytest.mark.parametrize("bad_sort", [None, 123, ["hue"], {"hue"}])
+    def test_non_string_sort_raises(self, analyzer, red_image, bad_sort):
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.analyze_image(red_image, sort_by=bad_sort)
+
+    def test_max_colors_bool_raises(self, analyzer, red_image):
+        # bool is an int subclass; True must not be accepted as a palette size
+        with pytest.raises(ValueError, match="max_colors"):
+            analyzer.analyze_image(red_image, max_colors=True)
+
     def test_max_colors_above_256_raises(self, analyzer, red_image):
         with pytest.raises(ValueError, match="max_colors"):
             analyzer.analyze_image(red_image, max_colors=257)
@@ -158,6 +188,10 @@ class TestAnalyzeImage:
         result = analyzer.analyze_image(two_color_image, sort_by="frequency")
         freqs = [c.weight for c in result.colors]
         assert freqs == sorted(freqs, reverse=True)
+
+    def test_records_sort_by(self, analyzer, red_image):
+        assert analyzer.analyze_image(red_image).sort_by == "frequency"
+        assert analyzer.analyze_image(red_image, sort_by="hue").sort_by == "hue"
 
     def test_harmonies_present_for_first_color(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
@@ -200,6 +234,12 @@ class TestSaveAnalysisTxt:
         analyzer.save_analysis(tmp_path, info)
         content = (tmp_path / "red.png_analysis.txt").read_text()
         assert "255" in content
+
+    def test_stored_sort_order_recorded_by_default(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image, sort_by="hue")
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "red.png_analysis.txt").read_text()
+        assert "sorted by hue" in content
 
     def test_invalid_format_raises(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -293,6 +333,18 @@ class TestSaveAnalysisJson:
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
         assert data["cmyk_profile"] == "FOGRA39 (ISO Coated v2)"
 
+    def test_json_records_stored_sort_order(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image, sort_by="brightness")
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        assert data["sorted_by"] == "brightness"
+
+    def test_json_explicit_sort_by_overrides_stored(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image, sort_by="hue")
+        analyzer.save_analysis(tmp_path, info, sort_by="saturation", output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        assert data["sorted_by"] == "saturation"
+
 
 # ── batch_process ─────────────────────────────────────────────────────────────
 
@@ -306,10 +358,11 @@ class TestBatchProcess:
             img.save(input_dir / name)
 
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
 
         assert (output_dir / "a.png_analysis.txt").exists()
         assert (output_dir / "b.png_analysis.txt").exists()
+        assert result == BatchResult(total=2, succeeded=2, failed=())
 
     def test_mirrors_subdirectory_structure(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
@@ -322,6 +375,18 @@ class TestBatchProcess:
         analyzer.batch_process(input_dir, output_dir)
 
         assert (output_dir / "sub" / "c.png_analysis.txt").exists()
+
+    def test_skips_directories_with_image_suffix(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        nested = input_dir / "archive.png"
+        nested.mkdir(parents=True)
+        Image.new("RGB", (5, 5), color=(0, 0, 255)).save(nested / "valid.jpg")
+
+        output_dir = tmp_path / "output"
+        result = analyzer.batch_process(input_dir, output_dir)
+
+        assert result == BatchResult(total=1, succeeded=1, failed=())
+        assert (output_dir / "archive.png" / "valid.jpg_analysis.txt").exists()
 
     def test_batch_json_output(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
@@ -350,8 +415,11 @@ class TestBatchProcess:
 
         monkeypatch.setattr(ImageAnalyzer, "save_analysis", failing_save)
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
         assert (output_dir / "b.png_analysis.txt").exists()
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "a.png",)
 
     def test_processes_files_in_sorted_order(self, analyzer, tmp_path, monkeypatch):
         input_dir = tmp_path / "input"
@@ -369,6 +437,89 @@ class TestBatchProcess:
         monkeypatch.setattr(ImageAnalyzer, "analyze_image", recording_analyze)
         analyzer.batch_process(input_dir, tmp_path / "output")
         assert processed == ["a.png", "b.png", "c.png"]
+
+    def test_dataframe_output_rejected(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "red.png")
+
+        output_dir = tmp_path / "output"
+        with pytest.raises(ValueError, match="dataframe"):
+            analyzer.batch_process(input_dir, output_dir, output_format="dataframe")
+        assert not output_dir.exists()
+
+    def test_unknown_output_format_rejected(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        output_dir = tmp_path / "output"
+        with pytest.raises(ValueError, match="output_format"):
+            analyzer.batch_process(input_dir, output_dir, output_format="xml")
+        assert not output_dir.exists()
+
+    def test_missing_input_directory_raises(self, analyzer, tmp_path):
+        with pytest.raises(FileNotFoundError, match="does not exist"):
+            analyzer.batch_process(tmp_path / "missing", tmp_path / "output")
+
+    def test_file_input_raises_not_a_directory(self, analyzer, red_image, tmp_path):
+        with pytest.raises(NotADirectoryError, match="not a directory"):
+            analyzer.batch_process(red_image, tmp_path / "output")
+
+    def test_invalid_options_rejected_before_input_checks(self, analyzer, tmp_path):
+        missing = tmp_path / "missing"
+        output_dir = tmp_path / "output"
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.batch_process(missing, output_dir, sort_by="bogus")
+        with pytest.raises(ValueError, match="max_colors"):
+            analyzer.batch_process(missing, output_dir, max_colors=300)
+        with pytest.raises(ValueError, match="extractor"):
+            analyzer.batch_process(missing, output_dir, extractor="magic")
+        with pytest.raises(ValueError, match="harmony_engine"):
+            analyzer.batch_process(missing, output_dir, harmony_engine="magic")
+        with pytest.raises(ValueError, match="cmyk_method"):
+            analyzer.batch_process(missing, output_dir, cmyk_method="magic")
+
+    def test_empty_directory_returns_empty_result(self, analyzer, tmp_path):
+        input_dir = tmp_path / "empty"
+        input_dir.mkdir()
+        result = analyzer.batch_process(input_dir, tmp_path / "output")
+        assert result == BatchResult(total=0, succeeded=0, failed=())
+
+
+class TestBatchSymlinks:
+    def test_analyzes_symlinked_image_under_link_name(self, analyzer, tmp_path):
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        source = originals / "source.png"
+        Image.new("RGB", (5, 5), color=(0, 200, 0)).save(source)
+
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        link = input_dir / "linked.png"
+        _symlink_or_skip(link, source)
+
+        output_dir = tmp_path / "output"
+        result = analyzer.batch_process(input_dir, output_dir)
+
+        assert result == BatchResult(total=1, succeeded=1, failed=())
+        report = output_dir / "linked.png_analysis.txt"
+        assert report.exists()
+        assert "Image Analysis for linked.png" in report.read_text()
+        assert not (output_dir / "source.png_analysis.txt").exists()
+
+    def test_traverses_symlinked_input_directory(self, analyzer, tmp_path):
+        real_dir = tmp_path / "real"
+        nested = real_dir / "nested"
+        nested.mkdir(parents=True)
+        Image.new("RGB", (5, 5), color=(0, 0, 255)).save(nested / "img.png")
+
+        input_link = tmp_path / "input_link"
+        _symlink_or_skip(input_link, real_dir, target_is_directory=True)
+
+        output_dir = tmp_path / "output"
+        result = analyzer.batch_process(input_link, output_dir)
+
+        assert result == BatchResult(total=1, succeeded=1, failed=())
+        assert (output_dir / "nested" / "img.png_analysis.txt").exists()
 
 
 # ── save_analysis (css) ───────────────────────────────────────────────────────
@@ -404,9 +555,15 @@ class TestSaveAnalysisCss:
     def test_css_records_sort_order(self, analyzer, two_color_image, tmp_path):
         # Regression: the CSS header must record the actual sort criterion
         info = analyzer.analyze_image(two_color_image, sort_by="hue")
-        analyzer.save_analysis(tmp_path, info, sort_by="hue", output_format="css")
+        analyzer.save_analysis(tmp_path, info, output_format="css")
         content = (tmp_path / "two_color.png_tokens.css").read_text()
         assert "sorted by hue" in content
+
+    def test_css_explicit_sort_by_overrides_stored(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image, sort_by="hue")
+        analyzer.save_analysis(tmp_path, info, sort_by="brightness", output_format="css")
+        content = (tmp_path / "two_color.png_tokens.css").read_text()
+        assert "sorted by brightness" in content
 
     def test_tokens_json_is_valid(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -451,6 +608,24 @@ class TestSaveAnalysisCss:
         assert "--color-red-png-1:" in content
         assert "--color-red-png-dominant:" in content
 
+    def test_generated_css_and_token_files_are_ascii(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        for name in (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        ):
+            assert (tmp_path / name).read_text(encoding="utf-8").isascii()
+
+    def test_css_and_token_weight_separator_is_ascii(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        css = (tmp_path / "red.png_tokens.css").read_text()
+        tokens = json.loads((tmp_path / "red.png_tokens.json").read_text())
+        assert "/* RGB(255, 0, 0) | 100.0% */" in css
+        assert tokens["palette"]["color-1"]["$description"] == ("RGB(255, 0, 0) | 100.0% of image")
+
     def test_batch_css_output(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
         input_dir.mkdir()
@@ -472,6 +647,123 @@ class TestSaveAnalysisCss:
         analyzer.save_analysis(tmp_path, info, output_format="css")
         content = (tmp_path / "my image 01.png_tailwind.css").read_text()
         assert "--color-my-image-01-png-1:" in content
+
+
+# ── save_analysis (dataframe) ─────────────────────────────────────────────────
+
+
+class TestSaveAnalysisDataframe:
+    EXPECTED_COLUMNS = [
+        "hex",
+        "rgb_r",
+        "rgb_g",
+        "rgb_b",
+        "cmyk_c",
+        "cmyk_m",
+        "cmyk_y",
+        "cmyk_k",
+        "weight",
+        "oklab_l",
+        "oklab_a",
+        "oklab_b",
+        "oklch_l",
+        "oklch_c",
+        "oklch_h",
+        "lab_l",
+        "lab_a",
+        "lab_b",
+        "xyz_x",
+        "xyz_y",
+        "xyz_z",
+        "wcag_on_white_ratio",
+        "wcag_on_white_aa",
+        "wcag_on_white_aaa",
+        "wcag_on_black_ratio",
+        "wcag_on_black_aa",
+        "wcag_on_black_aaa",
+        "wcag_vs_dominant_ratio",
+        "wcag_vs_dominant_aa",
+        "wcag_vs_dominant_aaa",
+        "apca_on_white",
+        "apca_on_black",
+    ]
+
+    def test_returns_dataframe_with_expected_shape(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert isinstance(result, pd.DataFrame)
+        assert result.shape == (2, 32)
+
+    def test_columns_match_documented_schema(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert list(result.columns) == self.EXPECTED_COLUMNS
+
+    def test_rows_match_color_values(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        row = analyzer.save_analysis(tmp_path, info, output_format="dataframe").iloc[0]
+        color = info.colors[0]
+        assert row["hex"] == "#ff0000"
+        assert (row["rgb_r"], row["rgb_g"], row["rgb_b"]) == (255, 0, 0)
+        assert (row["cmyk_c"], row["cmyk_m"], row["cmyk_y"], row["cmyk_k"]) == color.cmyk
+        assert row["weight"] == 100.0
+        assert (row["oklab_l"], row["oklab_a"], row["oklab_b"]) == pytest.approx(
+            ColorConverter.rgb_to_oklab((255, 0, 0))
+        )
+        assert (row["oklch_l"], row["oklch_c"], row["oklch_h"]) == pytest.approx(color.oklch)
+        assert (row["lab_l"], row["lab_a"], row["lab_b"]) == pytest.approx(
+            ColorConverter.rgb_to_lab((255, 0, 0))
+        )
+        assert (row["xyz_x"], row["xyz_y"], row["xyz_z"]) == pytest.approx(
+            ColorConverter.rgb_to_xyz((255, 0, 0))
+        )
+        assert row["wcag_on_white_ratio"] == pytest.approx(4.0, abs=0.01)
+        assert not row["wcag_on_white_aa"]
+        assert not row["wcag_on_white_aaa"]
+        assert row["apca_on_white"] == pytest.approx(color.contrast.on_white.apca_lc)
+        assert pd.isna(row["wcag_vs_dominant_ratio"])
+
+    def test_vs_dominant_contrast_for_non_dominant_color(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        dominant_hex = ColorConverter.rgb_to_hex(info.dominant_color)
+        dominant = result[result["hex"] == dominant_hex].iloc[0]
+        other = result[result["hex"] != dominant_hex].iloc[0]
+        assert pd.isna(dominant["wcag_vs_dominant_ratio"])
+        assert other["wcag_vs_dominant_ratio"] == pytest.approx(2.15, abs=0.01)
+        assert not other["wcag_vs_dominant_aa"]
+
+    def test_writes_no_files(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        output_dir = tmp_path / "output"
+        result = analyzer.save_analysis(output_dir, info, output_format="dataframe")
+        assert result is not None
+        assert not output_dir.exists()
+
+    def test_empty_palette_keeps_columns(self, analyzer, fully_transparent_image, tmp_path):
+        info = analyzer.analyze_image(fully_transparent_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert result.shape == (0, len(self.EXPECTED_COLUMNS))
+
+    def test_rows_without_contrast_have_null_contrast_columns(self, analyzer, tmp_path):
+        result = analyzer.save_analysis(tmp_path, _multi_color_info(3), output_format="dataframe")
+        assert result.shape == (3, len(self.EXPECTED_COLUMNS))
+        contrast_columns = [
+            column for column in self.EXPECTED_COLUMNS if column.startswith(("wcag_", "apca_"))
+        ]
+        assert result[contrast_columns].isna().all().all()
+
+    def test_returns_all_rows_beyond_file_export_cap(self, analyzer, tmp_path):
+        result = analyzer.save_analysis(
+            tmp_path, _multi_color_info(1001), output_format="dataframe"
+        )
+        assert result.shape == (1001, len(self.EXPECTED_COLUMNS))
+
+    def test_missing_pandas_raises_import_error(self, analyzer, red_image, tmp_path, monkeypatch):
+        info = analyzer.analyze_image(red_image)
+        monkeypatch.setitem(sys.modules, "pandas", None)
+        with pytest.raises(ImportError, match="pandas"):
+            analyzer.save_analysis(tmp_path, info, output_format="dataframe")
 
 
 # ── alpha channel handling ─────────────────────────────────────────────────
@@ -759,9 +1051,12 @@ class TestInputProfiles:
         )
         Image.new("RGB", (4, 4), (0, 255, 0)).save(input_dir / "good.png")
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
         assert not (output_dir / "bad.tiff_analysis.txt").exists()
         assert (output_dir / "good.png_analysis.txt").exists()
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "bad.tiff",)
 
     def test_invalid_explicit_profile_contents_raise(self, analyzer, red_image, tmp_path):
         profile = tmp_path / "invalid.icc"
@@ -838,6 +1133,200 @@ class TestSaveAnalysisEdgeCases:
         assert "--color-dominant" not in css
 
 
+class TestSaveAnalysisValidation:
+    @pytest.mark.parametrize("output_format", ["txt", "json", "css", "dataframe"])
+    def test_invalid_sort_by_rejected_before_writing(
+        self, analyzer, red_image, tmp_path, output_format
+    ):
+        info = analyzer.analyze_image(red_image)
+        out = tmp_path / "out"
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.save_analysis(out, info, sort_by="bogus", output_format=output_format)
+        assert not out.exists()
+
+    @pytest.mark.parametrize("bad_sort", [123, ["hue"], {"frequency"}])
+    def test_non_string_sort_by_rejected(self, analyzer, red_image, tmp_path, bad_sort):
+        info = analyzer.analyze_image(red_image)
+        out = tmp_path / "out"
+        with pytest.raises(ValueError, match="sort_by"):
+            analyzer.save_analysis(out, info, sort_by=bad_sort)
+        assert not out.exists()
+
+
+class TestAtomicWrites:
+    def test_staging_uses_bounded_temp_prefix(self, analyzer, red_image, tmp_path, monkeypatch):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        real_mkstemp = exporters.tempfile.mkstemp
+        prefixes = []
+
+        def recording_mkstemp(*args, **kwargs):
+            prefixes.append(kwargs["prefix"])
+            return real_mkstemp(*args, **kwargs)
+
+        monkeypatch.setattr(exporters.tempfile, "mkstemp", recording_mkstemp)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        assert len(prefixes) == 3
+        assert all(prefix.startswith(".") and len(prefix) <= 32 for prefix in prefixes)
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX filename limits are 255 bytes")
+    def test_long_destination_name_fits_bounded_temp_prefix(self, tmp_path):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / ("a" * 251 + ".txt")
+        exporters._write_texts_atomic([(target, "content")])
+        assert target.read_text(encoding="utf-8") == "content"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_replace_preserves_existing_report_permissions(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        report = tmp_path / "red.png_analysis.txt"
+        report.chmod(0o640)
+        analyzer.save_analysis(tmp_path, info)
+        assert stat.S_IMODE(report.stat().st_mode) == 0o640
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_new_report_respects_process_umask(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        previous_umask = os.umask(0o027)
+        try:
+            analyzer.save_analysis(tmp_path, info)
+        finally:
+            os.umask(previous_umask)
+        report = tmp_path / "red.png_analysis.txt"
+        assert stat.S_IMODE(report.stat().st_mode) == 0o640
+
+    def test_failed_replace_preserves_existing_report(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        report = tmp_path / "red.png_analysis.txt"
+        report.write_text("previous contents")
+
+        def failing_replace(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr("color_analysis_tool.io.exporters.os.replace", failing_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            analyzer.save_analysis(tmp_path, info)
+
+        assert report.read_text() == "previous contents"
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+    def test_failed_replace_leaves_no_partial_css_bundle(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        names = (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        )
+        expected = {name: (tmp_path / name).read_bytes() for name in names}
+
+        def failing_replace(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr("color_analysis_tool.io.exporters.os.replace", failing_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        for name in names:
+            assert (tmp_path / name).read_bytes() == expected[name]
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+    def test_css_staging_failure_preserves_existing_files(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        names = (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        )
+        expected = {name: (tmp_path / name).read_bytes() for name in names}
+        real_mkstemp = exporters.tempfile.mkstemp
+        calls = []
+
+        def failing_mkstemp(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError("simulated staging failure")
+            return real_mkstemp(*args, **kwargs)
+
+        monkeypatch.setattr(exporters.tempfile, "mkstemp", failing_mkstemp)
+        with pytest.raises(OSError, match="simulated staging failure"):
+            analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        for name in names:
+            assert (tmp_path / name).read_bytes() == expected[name]
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+    def test_css_all_files_staged_before_any_replacement(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        names = (
+            "red.png_tokens.css",
+            "red.png_tokens.json",
+            "red.png_tailwind.css",
+        )
+        for name in names:
+            (tmp_path / name).write_text(f"previous {name}")
+        real_replace = exporters.os.replace
+        observed = {}
+
+        def recording_replace(src, dst):
+            if not observed:
+                observed["temp_files"] = [p for p in tmp_path.iterdir() if p.suffix == ".tmp"]
+                observed["targets"] = {name: (tmp_path / name).read_text() for name in names}
+            real_replace(src, dst)
+
+        monkeypatch.setattr(exporters.os, "replace", recording_replace)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        # All three temp files exist and no target changed before the first rename
+        assert len(observed["temp_files"]) == 3
+        assert observed["targets"] == {name: f"previous {name}" for name in names}
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+        assert (tmp_path / "red.png_tokens.css").read_text().startswith("/* Color palette")
+
+    def test_mid_bundle_replace_failure_cleans_staged_files(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        real_replace = exporters.os.replace
+        failing_target = tmp_path / "red.png_tokens.json"
+        successful_replaces = []
+
+        def failing_replace(src, dst):
+            if dst == failing_target:
+                raise OSError("simulated replace failure")
+            successful_replaces.append(dst)
+            real_replace(src, dst)
+
+        monkeypatch.setattr(exporters.os, "replace", failing_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            analyzer.save_analysis(tmp_path, info, output_format="css")
+
+        # The failure happened after the first rename, so cleanup must tolerate
+        # temp paths that have already been moved to their targets
+        assert successful_replaces
+        assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+
 # ── filename sanitization in generated files ─────────────────────────────────
 
 
@@ -882,6 +1371,17 @@ class TestFilenameSanitization:
         lines = reports[0].read_text().split("\n")
         assert not any(line.startswith("Dominant Color: RGB(9") for line in lines)
         assert any(line == "Dominant Color: RGB(1, 2, 3)" for line in lines)
+
+    def test_newline_stripped_from_txt_cmyk_profile(self, analyzer, tmp_path):
+        # A newline in cmyk_profile must not forge extra report lines
+        info = replace(
+            self._info("plain.png"),
+            cmyk_profile="evil\nDominant Color: RGB(9, 9, 9)",
+        )
+        analyzer.save_analysis(tmp_path, info)
+        lines = (tmp_path / "plain.png_analysis.txt").read_text().split("\n")
+        assert not any(line.startswith("Dominant Color: RGB(9") for line in lines)
+        assert any("CMYK (evil Dominant Color: RGB(9, 9, 9)):" in line for line in lines)
 
     def test_comment_terminator_and_control_chars_stripped(self):
         # Filenames cannot contain '/', so */ is defense in depth; control
@@ -952,11 +1452,25 @@ class TestFilenameSanitization:
 
 
 class TestDecompressionBombGuard:
-    def test_max_image_pixels_is_set(self):
-        # Importing the analyzer module must configure the Pillow limit
-        import color_analysis_tool.analyzer  # noqa: F401
-
-        assert Image.MAX_IMAGE_PIXELS == 178_956_970
+    def test_import_does_not_change_max_image_pixels(self):
+        # The package must not mutate Pillow's global decompression-bomb
+        # limit at import time; a fresh interpreter detects import-time
+        # side effects that the already-imported test process cannot
+        code = (
+            "from PIL import Image; "
+            "before = Image.MAX_IMAGE_PIXELS; "
+            "import color_analysis_tool.analyzer; "
+            "import color_analysis_tool.cli; "
+            "assert Image.MAX_IMAGE_PIXELS == before, "
+            "(before, Image.MAX_IMAGE_PIXELS)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
     def test_oversized_image_returns_none(self, analyzer, red_image, monkeypatch):
         # DecompressionBombError is not an OSError subclass; without an
@@ -1167,11 +1681,35 @@ class TestExtractors:
             red_image,
             cmyk_profile=bundled_profile_path(),
         )
-        assert result.cmyk_profile == "ISOcoated_v2_eci.icc"
+        assert result.cmyk_profile == bundled_profile_path()
+
+    def test_same_basename_profiles_keep_distinct_identity(self, analyzer, red_image, tmp_path):
+        first = tmp_path / "one" / "ISOcoated_v2_eci.icc"
+        second = tmp_path / "two" / "ISOcoated_v2_eci.icc"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        with open(bundled_profile_path(), "rb") as profile_file:
+            profile_data = profile_file.read()
+        first.write_bytes(profile_data)
+        second.write_bytes(profile_data)
+        first_result = analyzer.analyze_image(red_image, cmyk_profile=first)
+        second_result = analyzer.analyze_image(red_image, cmyk_profile=second)
+        assert first_result.cmyk_profile == str(first)
+        assert second_result.cmyk_profile == str(second)
+        assert first_result.cmyk_profile != second_result.cmyk_profile
 
     def test_cmyk_method_device_naive(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image, cmyk_method="device_naive")
         assert result.colors[0].cmyk == (0, 100, 100, 0)
+        assert result.cmyk_profile == "device_naive formula, no ICC profile"
+
+    def test_device_naive_label_ignores_custom_profile(self, analyzer, red_image):
+        result = analyzer.analyze_image(
+            red_image,
+            cmyk_method="device_naive",
+            cmyk_profile=bundled_profile_path(),
+        )
+        assert result.cmyk_profile == "device_naive formula, no ICC profile"
 
     def test_cmyk_method_default_is_icc(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
@@ -1385,7 +1923,7 @@ class TestBehaviorLocks:
         )
         for name in ("a", "b"):
             data = json.loads((output_dir / f"{name}.png_analysis.json").read_text())
-            assert data["cmyk_profile"] == "ISOcoated_v2_eci.icc"
+            assert data["cmyk_profile"] == bundled_profile_path()
             # hsv_legacy harmony for red: cyan; for green: magenta
             assert data["colors"][0]["harmonies"]["complementary"] in (
                 [[0, 255, 255]],
@@ -1416,9 +1954,12 @@ class TestBranchCoverageGaps:
         (input_dir / "corrupt.png").write_bytes(b"not actually an image")
 
         output_dir = tmp_path / "output"
-        analyzer.batch_process(input_dir, output_dir)
+        result = analyzer.batch_process(input_dir, output_dir)
         assert (output_dir / "ok.png_analysis.txt").exists()
         assert not (output_dir / "corrupt.png_analysis.txt").exists()
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "corrupt.png",)
 
     def test_txt_report_without_dominant_color(self, analyzer, fully_transparent_image, tmp_path):
         # A fully transparent image has no dominant color; the txt report
