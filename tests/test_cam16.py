@@ -267,6 +267,20 @@ class TestViewingConditions:
         with pytest.raises(ValueError, match="Viewing conditions must be finite and positive"):
             ViewingConditions(xyz_white, l_adapting, y_background=y_background)
 
+    def test_rejects_wrong_length_white_point(self):
+        with pytest.raises(ValueError, match="xyz_white must contain three"):
+            ViewingConditions((95.047, 100.0), 4.0)
+
+    def test_rejects_negative_adapted_white_point(self):
+        # Raw XYZ values are positive, but CAT16 makes r_w negative
+        with pytest.raises(ValueError, match="CAT16-adapted white point"):
+            ViewingConditions((1.0, 1.0, 21.0), 4.0)
+
+    def test_rejects_nonfinite_adapted_white_point(self):
+        # Raw XYZ values are finite and positive, but a CAT16 row overflows
+        with pytest.raises(ValueError, match="CAT16-adapted white point"):
+            ViewingConditions((1.7e308, 1.7e308, 1.7e308), 4.0)
+
     def test_frozen(self):
         conditions = ViewingConditions((95.047, 100.0, 108.883), 4.0)
         with pytest.raises(FrozenInstanceError):
@@ -479,7 +493,7 @@ class TestCam16Ucs:
     def test_extreme_out_of_gamut_oklab_raises(self):
         # Documented domain edge: oklch(0, 0.5, 0) is far outside sRGB and
         # pushes CAM16 colorfulness past the log1p domain.
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="CAM16-UCS"):
             oklab_to_cam16_ucs(oklch_to_oklab((0.0, 0.5, 0.0)))
 
 

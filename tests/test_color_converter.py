@@ -4,7 +4,7 @@ import pytest
 
 from color_analysis_tool.analyzer import ColorConverter
 
-from .helpers import bundled_profile_path
+from .helpers import bundled_profile_bytes, bundled_profile_path, srgb_profile_bytes
 
 
 class TestRgbToHex:
@@ -187,8 +187,9 @@ class TestRgbToCmykBatch:
     def test_empty_list(self):
         assert ColorConverter.rgb_to_cmyk_batch([]) == []
 
-    def test_empty_list_ignores_profile(self):
-        assert ColorConverter.rgb_to_cmyk_batch([], profile="/nonexistent/profile.icc") == []
+    def test_empty_list_still_validates_profile(self):
+        with pytest.raises(OSError, match="cannot open profile"):
+            ColorConverter.rgb_to_cmyk_batch([], profile="/nonexistent/profile.icc")
 
     def test_empty_list_still_validates_method(self):
         with pytest.raises(ValueError, match="method"):
@@ -206,9 +207,57 @@ class TestRgbToCmykBatch:
         with pytest.raises(OSError, match="cannot open profile"):
             ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile="/nonexistent/profile.icc")
 
+    def test_unparseable_profile_raises_oserror(self, tmp_path):
+        profile = tmp_path / "garbage.icc"
+        profile.write_bytes(b"not an ICC profile")
+        with pytest.raises(OSError, match="cannot open profile"):
+            ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=profile)
+
+    def test_incompatible_profile_raises_value_error(self, tmp_path):
+        profile = tmp_path / "srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        with pytest.raises(ValueError, match="cannot build sRGB to CMYK transform"):
+            ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=profile)
+
+    def test_empty_list_rejects_incompatible_profile(self, tmp_path):
+        profile = tmp_path / "srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        with pytest.raises(ValueError, match="cannot build sRGB to CMYK transform"):
+            ColorConverter.rgb_to_cmyk_batch([], profile=profile)
+
     def test_custom_profile_path_matches_default(self):
         batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=bundled_profile_path())
         assert batch == ColorConverter.rgb_to_cmyk_batch(self.SAMPLE)
+
+    def test_transform_cache_keyed_by_profile_content(self, tmp_path, monkeypatch):
+        from color_analysis_tool.color_spaces import converter
+
+        first_bytes = bundled_profile_bytes()
+        first = tmp_path / "first.icc"
+        second = tmp_path / "second.icc"
+        first.write_bytes(first_bytes)
+        second.write_bytes(first_bytes)
+        real_build = converter.ImageCms.buildTransformFromOpenProfiles
+        builds = []
+
+        def counting_build(*args, **kwargs):
+            builds.append(1)
+            return real_build(*args, **kwargs)
+
+        monkeypatch.setattr(converter.ImageCms, "buildTransformFromOpenProfiles", counting_build)
+        ColorConverter._cached_cmyk_transform.cache_clear()
+        batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=first)
+        assert ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=second) == batch
+        assert len(builds) == 1
+
+        changed_bytes = bytearray(first_bytes)
+        # ICC header byte 24 is part of the creation timestamp; changing it
+        # alters the digest while keeping the profile valid.
+        changed_bytes[24] ^= 1
+        first.write_bytes(bytes(changed_bytes))
+        assert ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=first) == batch
+        assert len(builds) == 2
+        ColorConverter._cached_cmyk_transform.cache_clear()
 
 
 class TestPerceptualConverters:

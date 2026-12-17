@@ -1,0 +1,440 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MichailSemoglou/color-analysis-tool/main/color_analysis_tool/schemas/analysis-v2.json",
+  "title": "Color Analysis Tool analysis result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "software_version",
+    "filename",
+    "dimensions",
+    "format",
+    "input_profile",
+    "cmyk_profile",
+    "run_configuration",
+    "dominant_color",
+    "colors"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0"
+    },
+    "software_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "filename": {
+      "type": "string"
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "format": {
+      "type": "string",
+      "minLength": 1
+    },
+    "input_profile": {
+      "$ref": "#/$defs/profileRecord"
+    },
+    "cmyk_profile": {
+      "$ref": "#/$defs/profileRecord"
+    },
+    "run_configuration": {
+      "$ref": "#/$defs/runConfiguration"
+    },
+    "dominant_color": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/rgb"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "colors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/color"
+      }
+    }
+  },
+  "$defs": {
+    "profileRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["display_name", "source", "sha256"],
+      "properties": {
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "enum": ["embedded", "explicit", "assumed"]
+        },
+        "sha256": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "truncation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["limit", "original_count"],
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "original_count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "surround": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["f", "c", "n_c"],
+      "properties": {
+        "f": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "c": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "n_c": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "viewingConditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "xyz_white",
+        "l_adapting",
+        "y_background",
+        "surround",
+        "discount_illuminant"
+      ],
+      "properties": {
+        "xyz_white": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "l_adapting": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "y_background": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "surround": {
+          "$ref": "#/$defs/surround"
+        },
+        "discount_illuminant": {
+          "type": "boolean"
+        }
+      }
+    },
+    "runConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extractor",
+        "harmony_engine",
+        "cmyk_method",
+        "distance_metric",
+        "cam16_viewing_conditions",
+        "max_colors",
+        "k",
+        "seed",
+        "merge_delta_e",
+        "sample_cap",
+        "auto_palette_threshold",
+        "auto_palette_size",
+        "sort_order",
+        "truncation"
+      ],
+      "properties": {
+        "extractor": {
+          "enum": ["perceptual", "legacy"]
+        },
+        "harmony_engine": {
+          "enum": ["oklch", "hsv_legacy"]
+        },
+        "cmyk_method": {
+          "enum": ["icc", "device_naive"]
+        },
+        "distance_metric": {
+          "enum": ["ciede2000", "cam16_ucs"]
+        },
+        "cam16_viewing_conditions": {
+          "$ref": "#/$defs/viewingConditions"
+        },
+        "max_colors": {
+          "oneOf": [
+            {
+              "const": "auto"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 256
+            }
+          ]
+        },
+        "k": {
+          "description": "Requested cluster count when perceptual clustering ran; null otherwise. Near-duplicate merging can leave fewer colors in the output.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "merge_delta_e": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sample_cap": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "auto_palette_threshold": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "auto_palette_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sort_order": {
+          "enum": ["frequency", "hue", "saturation", "brightness"]
+        },
+        "truncation": {
+          "description": "Output truncation applied by file exporters; null when every color was written.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/truncation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "rgb": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rgbList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rgb"
+      }
+    },
+    "contrastAgainst": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ratio", "aa", "aaa"],
+      "properties": {
+        "ratio": {
+          "type": "number",
+          "minimum": 0
+        },
+        "aa": {
+          "type": "boolean"
+        },
+        "aaa": {
+          "type": "boolean"
+        }
+      }
+    },
+    "contrastReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on_white", "on_black", "vs_dominant"],
+      "properties": {
+        "on_white": {
+          "$ref": "#/$defs/contrastAgainst"
+        },
+        "on_black": {
+          "$ref": "#/$defs/contrastAgainst"
+        },
+        "vs_dominant": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/contrastAgainst"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "apca": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "on_white", "on_black"],
+      "properties": {
+        "status": {
+          "const": "experimental"
+        },
+        "on_white": {
+          "type": "number"
+        },
+        "on_black": {
+          "type": "number"
+        }
+      }
+    },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rgb",
+        "hex",
+        "cmyk",
+        "weight",
+        "oklch",
+        "wcag",
+        "apca",
+        "harmonies"
+      ],
+      "properties": {
+        "rgb": {
+          "$ref": "#/$defs/rgb"
+        },
+        "hex": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$"
+        },
+        "cmyk": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "oklch": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 360
+            }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "wcag": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/contrastReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apca": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/apca"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harmonies": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["complementary", "analogous", "triadic", "tetradic"]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/rgbList"
+          }
+        }
+      }
+    }
+  }
+}

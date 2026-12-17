@@ -23,7 +23,12 @@ from color_analysis_tool.analyzer import ImageAnalyzer
 from color_analysis_tool.cli import main
 from color_analysis_tool.verification import SourceVerification
 
-from .helpers import bundled_profile_path, srgb_profile_bytes
+from .helpers import (
+    bundled_profile_digest,
+    bundled_profile_path,
+    sha256_bytes,
+    srgb_profile_bytes,
+)
 
 
 @pytest.fixture
@@ -300,7 +305,7 @@ class TestSubprocessIntegration:
     @staticmethod
     def _schema():
         schema_path = (
-            resources.files("color_analysis_tool").joinpath("schemas").joinpath("analysis-v1.json")
+            resources.files("color_analysis_tool").joinpath("schemas").joinpath("analysis-v2.json")
         )
         return json.loads(schema_path.read_text(encoding="utf-8"))
 
@@ -322,7 +327,9 @@ class TestSubprocessIntegration:
 
         # Deterministic output must not depend on the interpreter hash seed
         assert outputs[0] == outputs[1]
-        jsonschema.validate(json.loads(outputs[0]), self._schema())
+        data = json.loads(outputs[0])
+        assert data["schema_version"] == "2.0"
+        jsonschema.validate(data, self._schema())
 
     def test_failing_batch_exits_1(self, tmp_path):
         input_dir = tmp_path / "input"
@@ -379,7 +386,8 @@ class TestEngineFlags:
 
     def test_input_profile_flag(self, monkeypatch, red_image, tmp_path):
         profile = tmp_path / "working-srgb.icc"
-        profile.write_bytes(srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        profile.write_bytes(profile_bytes)
         out = tmp_path / "out"
         run_cli(
             monkeypatch,
@@ -391,7 +399,11 @@ class TestEngineFlags:
             profile,
         )
         data = json.loads((out / "red.png_analysis.json").read_text())
-        assert data["input_profile"] == "working-srgb.icc"
+        assert data["input_profile"] == {
+            "display_name": "working-srgb.icc",
+            "source": "explicit",
+            "sha256": sha256_bytes(profile_bytes),
+        }
 
     def test_cmyk_profile_flag(self, monkeypatch, red_image, tmp_path):
         out = tmp_path / "out"
@@ -405,14 +417,51 @@ class TestEngineFlags:
             bundled_profile_path(),
         )
         data = json.loads((out / "red.png_analysis.json").read_text())
-        assert data["cmyk_profile"] == bundled_profile_path()
+        assert data["cmyk_profile"] == {
+            "display_name": "ISOcoated_v2_eci.icc",
+            "source": "explicit",
+            "sha256": bundled_profile_digest(),
+        }
 
     def test_cmyk_method_flag(self, monkeypatch, red_image, tmp_path):
         out = tmp_path / "out"
         run_cli(monkeypatch, red_image, out, "-f", "json", "--cmyk-method", "device_naive")
         data = json.loads((out / "red.png_analysis.json").read_text())
         assert data["colors"][0]["cmyk"] == [0, 100, 100, 0]
-        assert data["cmyk_profile"] == "device_naive formula, no ICC profile"
+        assert data["cmyk_profile"] == {
+            "display_name": "device_naive formula, no ICC profile",
+            "source": "assumed",
+            "sha256": None,
+        }
+        assert data["run_configuration"]["cmyk_method"] == "device_naive"
+
+    def test_flags_recorded_in_run_configuration(self, monkeypatch, red_image, tmp_path):
+        out = tmp_path / "out"
+        run_cli(
+            monkeypatch,
+            red_image,
+            out,
+            "--extractor",
+            "legacy",
+            "--harmony-engine",
+            "hsv_legacy",
+            "--cmyk-method",
+            "device_naive",
+            "-s",
+            "hue",
+            "-c",
+            "4",
+            "-f",
+            "json",
+        )
+        config = json.loads((out / "red.png_analysis.json").read_text())["run_configuration"]
+        assert config["extractor"] == "legacy"
+        assert config["harmony_engine"] == "hsv_legacy"
+        assert config["cmyk_method"] == "device_naive"
+        assert config["max_colors"] == 4
+        assert config["k"] is None
+        assert config["sort_order"] == "hue"
+        assert config["truncation"] is None
 
     def test_invalid_cmyk_method_rejected(self, monkeypatch, red_image, tmp_path):
         with pytest.raises(SystemExit) as exc_info:

@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - Pillow wheels always bundle lcms
     ImageCms = None  # type: ignore[assignment]
     _HAS_IMAGECMS = False
 
+from ..provenance import ProfileRecord, clean_profile_name, sha256_hex
 from . import core as color_spaces
 from .core import RGB, _validate_rgb
 
@@ -33,6 +34,98 @@ DEFAULT_CMYK_PROFILE_NAME = "FOGRA39 (ISO Coated v2)"
 
 # Recorded in outputs when device_naive performs the conversion without a profile
 DEVICE_NAIVE_CMYK_PROFILE_NAME = "device_naive formula, no ICC profile"
+
+
+@lru_cache(maxsize=1)
+def _bundled_cmyk_profile_bytes() -> bytes:
+    """Load the bundled FOGRA39 profile once."""
+    return (
+        importlib_resources.files("color_analysis_tool")
+        .joinpath("profiles")
+        .joinpath(DEFAULT_CMYK_PROFILE)
+        .read_bytes()
+    )
+
+
+@lru_cache(maxsize=1)
+def _bundled_cmyk_profile_sha256() -> str:
+    """Return the SHA-256 digest of the bundled FOGRA39 profile."""
+    return sha256_hex(_bundled_cmyk_profile_bytes())
+
+
+def _read_profile_bytes(profile: Union[str, Path]) -> bytes:
+    """Read an explicit ICC profile, wrapping filesystem errors.
+
+    Args:
+        profile: Path to a custom ICC profile.
+
+    Returns:
+        Raw profile bytes.
+
+    Raises:
+        OSError: If the profile cannot be read.
+    """
+    try:
+        return Path(profile).read_bytes()
+    except OSError as exc:
+        raise OSError(f"cannot open profile: {profile}") from exc
+
+
+def _resolve_icc_profile(
+    profile: Optional[Union[str, Path]],
+) -> Tuple[ProfileRecord, bytes]:
+    """Return the provenance record and bytes of an ICC CMYK profile.
+
+    Args:
+        profile: Optional custom profile path, or None for the bundled
+            FOGRA39 profile.
+
+    Returns:
+        Provenance record and raw profile bytes.
+
+    Raises:
+        OSError: If an explicit profile cannot be read.
+    """
+    if profile is None:
+        return (
+            ProfileRecord(DEFAULT_CMYK_PROFILE_NAME, "assumed", _bundled_cmyk_profile_sha256()),
+            _bundled_cmyk_profile_bytes(),
+        )
+    profile_path = Path(profile)
+    profile_bytes = _read_profile_bytes(profile_path)
+    return (
+        ProfileRecord(clean_profile_name(profile_path.name), "explicit", sha256_hex(profile_bytes)),
+        profile_bytes,
+    )
+
+
+def cmyk_profile_record(
+    method: str = "icc",
+    profile: Optional[Union[str, Path]] = None,
+) -> ProfileRecord:
+    """Return the provenance record for a CMYK conversion configuration.
+
+    Args:
+        method: CMYK conversion method, 'icc' or 'device_naive'.
+        profile: Optional explicit ICC profile path used with method='icc'.
+
+    Returns:
+        ProfileRecord describing the profile or formula behind the CMYK
+        values. Explicit profile files carry their basename as the display
+        name and the SHA-256 digest of their contents; the bundled FOGRA39
+        profile carries its built-in name and digest; the device-naive
+        formula carries sha256 None.
+
+    Raises:
+        ValueError: If method is not 'icc' or 'device_naive'.
+        OSError: If an explicit profile cannot be read.
+    """
+    if method not in {"icc", "device_naive"}:
+        raise ValueError(f"method must be 'icc' or 'device_naive', got {method!r}")
+    if method == "device_naive":
+        return ProfileRecord(DEVICE_NAIVE_CMYK_PROFILE_NAME, "assumed", None)
+    record, _ = _resolve_icc_profile(profile)
+    return record
 
 
 class ColorConverter:
@@ -119,10 +212,11 @@ class ColorConverter:
             CMYK tuple of (cyan, magenta, yellow, black) percentages (0-100)
 
         Raises:
-            ValueError: If a channel value falls outside 0-255, or method
-                is not 'icc' or 'device_naive'.
+            ValueError: If a channel value falls outside 0-255, method is
+                not 'icc' or 'device_naive', or a custom profile cannot
+                build an sRGB to CMYK transform.
             RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
-            OSError: If a custom profile path cannot be opened.
+            OSError: If a custom profile path cannot be opened or parsed.
         """
         _validate_rgb((r, g, b), "rgb_to_cmyk")
         return ColorConverter.rgb_to_cmyk_batch([(r, g, b)], method=method, profile=profile)[0]
@@ -151,22 +245,41 @@ class ColorConverter:
 
         Raises:
             ValueError: If any color has a channel value outside 0-255,
-                or method is not 'icc' or 'device_naive'.
+                method is not 'icc' or 'device_naive', or a custom profile
+                cannot build an sRGB to CMYK transform.
             RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
-            OSError: If a custom profile path cannot be opened.
+            OSError: If a custom profile path cannot be opened or parsed.
         """
-        rgbs = list(colors)
-        for rgb in rgbs:
-            _validate_rgb(rgb, "rgb_to_cmyk_batch")
-        if method not in {"icc", "device_naive"}:
-            raise ValueError(f"method must be 'icc' or 'device_naive', got {method!r}")
+        _, values = _cmyk_batch_with_record(colors, method=method, profile=profile)
+        return values
+
+    @staticmethod
+    def _rgb_to_cmyk_icc(
+        rgbs: List[RGB],
+        profile: Optional[Union[str, Path]],
+        profile_bytes: bytes,
+    ) -> List[CMYK]:
+        """Convert RGB tuples through the sRGB to CMYK ICC transform.
+
+        Args:
+            rgbs: Validated RGB tuples.
+            profile: Optional custom profile path, or None for the bundled
+                FOGRA39 profile.
+            profile_bytes: Profile content used to build or find the cached
+                transform.
+
+        Returns:
+            CMYK tuples aligned with rgbs. Empty input still validates the
+            profile transform.
+
+        Raises:
+            OSError: If the profile cannot be opened or parsed.
+            ValueError: If the profile cannot build an sRGB to CMYK transform.
+        """
+        label: Union[str, Path] = profile if profile is not None else DEFAULT_CMYK_PROFILE
+        transform = ColorConverter._cmyk_transform(profile_bytes, label)
         if not rgbs:
             return []
-        if method == "device_naive":
-            return [ColorConverter._rgb_to_cmyk_naive(r, g, b) for r, g, b in rgbs]
-        if not _HAS_IMAGECMS:
-            raise RuntimeError("ICC conversion requires Pillow with LittleCMS (ImageCms) support")
-        transform = ColorConverter._cmyk_transform(str(profile) if profile is not None else None)
         strip = Image.new("RGB", (len(rgbs), 1))
         strip.putdata(rgbs)
         converted = transform.apply(strip)
@@ -183,19 +296,42 @@ class ColorConverter:
         return result
 
     @staticmethod
+    def _cmyk_transform(
+        profile_bytes: bytes,
+        label: Union[str, Path],
+    ) -> ImageCms.ImageCmsTransform:
+        """Return the sRGB -> CMYK transform for profile content.
+
+        Transforms are cached by profile bytes rather than path, so a file
+        replaced at the same path cannot reuse a transform built from old
+        content.
+
+        Args:
+            profile_bytes: Raw ICC profile content.
+            label: Profile name or path used in error messages.
+
+        Returns:
+            Cached or newly built sRGB to CMYK transform.
+
+        Raises:
+            OSError: If the profile cannot be opened or parsed.
+            ValueError: If the profile cannot build an sRGB to CMYK
+                transform.
+        """
+        try:
+            return ColorConverter._cached_cmyk_transform(profile_bytes)
+        except (OSError, ImageCms.PyCMSError) as exc:
+            try:
+                ImageCms.ImageCmsProfile(io.BytesIO(profile_bytes))
+            except (OSError, ImageCms.PyCMSError) as open_exc:
+                raise OSError(f"cannot open profile: {label}") from open_exc
+            raise ValueError(f"cannot build sRGB to CMYK transform with profile: {label}") from exc
+
+    @staticmethod
     @lru_cache(maxsize=4)
-    def _cmyk_transform(profile_path: Optional[str]) -> ImageCms.ImageCmsTransform:
-        """Build (and cache) the sRGB -> CMYK profile transform."""
-        if profile_path is None:
-            data = (
-                importlib_resources.files("color_analysis_tool")
-                .joinpath("profiles")
-                .joinpath(DEFAULT_CMYK_PROFILE)
-                .read_bytes()
-            )
-            cmyk_profile = ImageCms.ImageCmsProfile(io.BytesIO(data))
-        else:
-            cmyk_profile = ImageCms.ImageCmsProfile(profile_path)
+    def _cached_cmyk_transform(profile_bytes: bytes) -> ImageCms.ImageCmsTransform:
+        """Build an sRGB -> CMYK transform, cached by profile content."""
+        cmyk_profile = ImageCms.ImageCmsProfile(io.BytesIO(profile_bytes))
         srgb_profile = ImageCms.createProfile("sRGB")
         return ImageCms.buildTransformFromOpenProfiles(srgb_profile, cmyk_profile, "RGB", "CMYK")
 
@@ -284,3 +420,44 @@ class ColorConverter:
         """
         _validate_rgb(rgb, "rgb_to_lab")
         return color_spaces.rgb_to_lab(rgb)
+
+
+def _cmyk_batch_with_record(
+    colors: Iterable[RGB],
+    method: str = "icc",
+    profile: Optional[Union[str, Path]] = None,
+) -> Tuple[ProfileRecord, List[CMYK]]:
+    """Convert colors to CMYK and record the profile from one read.
+
+    Reading an explicit profile once keeps the recorded SHA-256 digest and
+    the transform built from the same bytes even if the file changes
+    between calls.
+
+    Args:
+        colors: Iterable of RGB tuples (0-255 channels).
+        method: 'icc' (default) or 'device_naive'.
+        profile: Optional path to a custom CMYK ICC profile used when
+            method='icc'.
+
+    Returns:
+        Provenance record and CMYK tuples aligned with the input order.
+
+    Raises:
+        ValueError: If a color has a channel outside 0-255, method is
+            invalid, or a custom profile cannot build an sRGB to CMYK
+            transform.
+        RuntimeError: If method='icc' but Pillow lacks LittleCMS support.
+        OSError: If a custom profile path cannot be opened or parsed.
+    """
+    rgbs = list(colors)
+    for rgb in rgbs:
+        _validate_rgb(rgb, "rgb_to_cmyk_batch")
+    if method not in {"icc", "device_naive"}:
+        raise ValueError(f"method must be 'icc' or 'device_naive', got {method!r}")
+    if method == "device_naive":
+        record = ProfileRecord(DEVICE_NAIVE_CMYK_PROFILE_NAME, "assumed", None)
+        return record, [ColorConverter._rgb_to_cmyk_naive(r, g, b) for r, g, b in rgbs]
+    if not _HAS_IMAGECMS:
+        raise RuntimeError("ICC conversion requires Pillow with LittleCMS (ImageCms) support")
+    record, profile_bytes = _resolve_icc_profile(profile)
+    return record, ColorConverter._rgb_to_cmyk_icc(rgbs, profile, profile_bytes)

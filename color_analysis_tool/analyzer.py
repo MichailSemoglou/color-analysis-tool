@@ -1,7 +1,7 @@
 """Core image analysis pipeline and backward-compatible imports."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 
@@ -15,6 +15,8 @@ from .color_spaces.converter import (
     DEFAULT_CMYK_PROFILE_NAME,
     DEVICE_NAIVE_CMYK_PROFILE_NAME,
     ColorConverter,
+    _cmyk_batch_with_record,
+    cmyk_profile_record,
 )
 from .color_spaces.core import RGB
 from .color_spaces.ingestion import InputProfileError, convert_image_to_srgb
@@ -26,6 +28,7 @@ from .extractors.pixels import (
 )
 from .harmonics import ColorHarmony
 from .io import exporters
+from .provenance import ProfileRecord, TruncationRecord
 
 __all__ = [
     "AUTO_PALETTE_SIZE",
@@ -46,6 +49,9 @@ __all__ = [
     "ColorInfo",
     "ImageAnalyzer",
     "ImageInfo",
+    "ProfileRecord",
+    "RunConfiguration",
+    "TruncationRecord",
 ]
 
 logger = logging.getLogger(__name__)
@@ -134,6 +140,87 @@ class ColorInfo:
     contrast: Optional[accessibility.ContrastReport] = None
 
 
+def _default_input_profile() -> ProfileRecord:
+    """Return the provenance record for an untagged sRGB source image."""
+    return ProfileRecord(display_name="sRGB", source="assumed")
+
+
+def _default_cmyk_profile() -> ProfileRecord:
+    """Return the provenance record for the bundled FOGRA39 profile."""
+    return cmyk_profile_record(method="icc", profile=None)
+
+
+@dataclass(frozen=True)
+class RunConfiguration:
+    """Provenance record of the effective analysis pipeline settings.
+
+    Attributes:
+        extractor: Palette extraction engine ('perceptual' or 'legacy').
+        harmony_engine: Harmony engine ('oklch' or 'hsv_legacy').
+        cmyk_method: CMYK conversion method ('icc' or 'device_naive').
+        distance_metric: Color-difference metric used for cluster merging.
+        cam16_viewing_conditions: Viewing conditions declared for CAM16.
+        max_colors: Requested palette size control ('auto' or 0-256).
+        k: Requested cluster count passed to perceptual clustering; None
+            when the palette was counted exactly or clustering was
+            skipped. Near-duplicate merging can reduce the output below k.
+        seed: Random seed for subsampling and k-means++ initialization.
+        merge_delta_e: Near-duplicate merge threshold in the active metric.
+        sample_cap: Maximum unique colors drawn for clustering.
+        auto_palette_threshold: Unique-color count above which 'auto'
+            reduces the palette.
+        auto_palette_size: Palette size chosen for 'auto' above the threshold.
+        sort_order: Criterion used to sort colors in the output.
+        truncation: Output truncation record, or None when not truncated.
+    """
+
+    extractor: str = "perceptual"
+    harmony_engine: str = "oklch"
+    cmyk_method: str = "icc"
+    distance_metric: str = color_spaces.DEFAULT_DISTANCE
+    cam16_viewing_conditions: color_spaces.ViewingConditions = color_spaces.SRGB_VIEWING_CONDITIONS
+    max_colors: Union[int, str] = "auto"
+    k: Optional[int] = None
+    seed: int = clustering.KMEANS_SEED
+    merge_delta_e: float = clustering.MERGE_DELTA_E
+    sample_cap: int = clustering.SAMPLE_CAP
+    auto_palette_threshold: int = AUTO_PALETTE_THRESHOLD
+    auto_palette_size: int = AUTO_PALETTE_SIZE
+    sort_order: str = "frequency"
+    truncation: Optional[TruncationRecord] = None
+
+    def to_dict(self) -> Dict[str, object]:
+        """Return the configuration as a JSON-ready dictionary."""
+        conditions = self.cam16_viewing_conditions
+        surround = conditions.surround
+        return {
+            "extractor": self.extractor,
+            "harmony_engine": self.harmony_engine,
+            "cmyk_method": self.cmyk_method,
+            "distance_metric": self.distance_metric,
+            "cam16_viewing_conditions": {
+                "xyz_white": list(conditions.xyz_white),
+                "l_adapting": conditions.l_adapting,
+                "y_background": conditions.y_background,
+                "surround": {
+                    "f": surround.f,
+                    "c": surround.c,
+                    "n_c": surround.n_c,
+                },
+                "discount_illuminant": conditions.discount_illuminant,
+            },
+            "max_colors": self.max_colors,
+            "k": self.k,
+            "seed": self.seed,
+            "merge_delta_e": self.merge_delta_e,
+            "sample_cap": self.sample_cap,
+            "auto_palette_threshold": self.auto_palette_threshold,
+            "auto_palette_size": self.auto_palette_size,
+            "sort_order": self.sort_order,
+            "truncation": (self.truncation.to_dict() if self.truncation is not None else None),
+        }
+
+
 @dataclass
 class ImageInfo:
     """Data class to store analysis results for an image.
@@ -144,13 +231,14 @@ class ImageInfo:
         format: Image file format (e.g., 'JPEG', 'PNG')
         colors: List of ColorInfo objects for all colors in the image
         dominant_color: RGB values of the highest-weight color
-        cmyk_profile: Label of the ICC profile behind the CMYK values:
-            defaults to the bundled FOGRA39 profile name, records the
-            supplied path for a custom profile, or the device-naive label
-            when no profile is used
-        input_profile: Display name of the source ICC profile used during
-            ingestion; defaults to the assumed sRGB working space
+        cmyk_profile: Provenance record of the CMYK profile or formula:
+            the bundled FOGRA39 profile by default, the supplied profile
+            file for a custom profile, or the device-naive formula
+        input_profile: Provenance record of the source ICC profile used
+            during ingestion; defaults to the assumed sRGB working space
         sort_by: Sorting criterion used when the palette was analyzed
+        run_configuration: Effective pipeline settings recorded for
+            provenance and reproducibility
     """
 
     filename: str
@@ -158,9 +246,10 @@ class ImageInfo:
     format: str
     colors: List[ColorInfo]
     dominant_color: Optional[RGB] = None
-    cmyk_profile: str = DEFAULT_CMYK_PROFILE_NAME
-    input_profile: str = "sRGB"
+    cmyk_profile: ProfileRecord = field(default_factory=_default_cmyk_profile)
+    input_profile: ProfileRecord = field(default_factory=_default_input_profile)
     sort_by: str = "frequency"
+    run_configuration: RunConfiguration = field(default_factory=RunConfiguration)
 
 
 @dataclass
@@ -230,9 +319,10 @@ class ImageAnalyzer:
                 'oklch' (default) or 'hsv_legacy'.
             cmyk_profile: Optional path to a custom CMYK ICC profile used
                 for the CMYK values; defaults to the bundled FOGRA39
-                profile (ISO Coated v2). The ImageInfo records the default
-                profile name, the supplied path for a custom profile, or
-                the device-naive label when no profile is used.
+                profile (ISO Coated v2). The ImageInfo records a provenance
+                record for the bundled profile or custom profile basename
+                with its SHA-256 digest, or for the device-naive formula
+                when no profile is used.
             cmyk_method: CMYK conversion method passed to ColorConverter:
                 'icc' (default) or 'device_naive' (the v1 formula).
             input_profile: Optional path to a source ICC profile. It overrides
@@ -249,12 +339,13 @@ class ImageAnalyzer:
             ValueError: If sort_by is not a recognized sort option, if
                 max_colors is neither 'auto' nor an integer in 0-256, if
                 extractor is not 'perceptual' or 'legacy', if
-                harmony_engine is not 'oklch' or 'hsv_legacy', or if
-                cmyk_method is not 'icc' or 'device_naive'.
+                harmony_engine is not 'oklch' or 'hsv_legacy', if
+                cmyk_method is not 'icc' or 'device_naive', or if a custom
+                cmyk_profile cannot build an sRGB to CMYK transform.
             OSError: If a custom cmyk_profile or input_profile path cannot
-                be opened.
-            RuntimeError: If managed ingestion requires unavailable LittleCMS
-                support.
+                be opened or parsed.
+            RuntimeError: If managed ingestion or ICC CMYK conversion
+                requires unavailable LittleCMS support.
         """
         _validate_analysis_options(
             sort_by=sort_by,
@@ -269,7 +360,7 @@ class ImageAnalyzer:
             with Image.open(file_path) as img:
                 original_format = img.format or "UNKNOWN"
                 dimensions = img.size
-                image, input_profile_name = convert_image_to_srgb(img, input_profile)
+                image, input_profile_record = convert_image_to_srgb(img, input_profile)
 
         except InputProfileError:
             raise
@@ -277,6 +368,7 @@ class ImageAnalyzer:
             logger.error(f"Error opening {file_path}: {exc}")
             return None
 
+        effective_k: Optional[int] = None
         if extractor == "legacy":
             # v1 pipeline: exact counting, median-cut palette reduction.
             # The bounded probe avoids building a full Counter over a
@@ -314,7 +406,13 @@ class ImageAnalyzer:
                     for rgb, count in rgb_counts.items()
                 ]
             else:
-                clusters = clustering.extract_palette(rgb_counts, k)
+                clusters = clustering.extract_palette(
+                    rgb_counts,
+                    k,
+                    seed=clustering.KMEANS_SEED,
+                    distance=color_spaces.DEFAULT_DISTANCE,
+                )
+                effective_k = k
                 entries = [(c.rgb, c.weight) for c in clusters]
 
         # Weights are relative to the visible-pixel count, so palettes
@@ -344,8 +442,9 @@ class ImageAnalyzer:
         elif sort_by == "brightness":
             entries.sort(key=lambda item: oklch_values[item[0]][0], reverse=True)
 
-        # One ICC transform for the whole palette, not one per color
-        cmyk_values = ColorConverter.rgb_to_cmyk_batch(
+        # Read an explicit CMYK profile once so provenance and transform use
+        # the same bytes, and validate it even when the palette is empty
+        cmyk_record, cmyk_values = _cmyk_batch_with_record(
             [rgb for rgb, _ in entries], method=cmyk_method, profile=cmyk_profile
         )
 
@@ -370,12 +469,14 @@ class ImageAnalyzer:
                 )
             )
 
-        if cmyk_method == "device_naive":
-            cmyk_profile_name = DEVICE_NAIVE_CMYK_PROFILE_NAME
-        elif cmyk_profile:
-            cmyk_profile_name = str(Path(cmyk_profile))
-        else:
-            cmyk_profile_name = DEFAULT_CMYK_PROFILE_NAME
+        run_configuration = RunConfiguration(
+            extractor=extractor,
+            harmony_engine=harmony_engine,
+            cmyk_method=cmyk_method,
+            max_colors=max_colors,
+            k=effective_k,
+            sort_order=sort_by,
+        )
 
         return ImageInfo(
             filename=file_path.name,
@@ -383,9 +484,10 @@ class ImageAnalyzer:
             format=original_format,
             colors=colors,
             dominant_color=dominant_color,
-            cmyk_profile=cmyk_profile_name,
-            input_profile=input_profile_name,
+            cmyk_profile=cmyk_record,
+            input_profile=input_profile_record,
             sort_by=sort_by,
+            run_configuration=run_configuration,
         )
 
     def save_analysis(

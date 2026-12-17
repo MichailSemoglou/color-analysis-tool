@@ -74,6 +74,21 @@ class TestExactPath:
         with pytest.raises(ValueError, match="pixel counts must be non-negative integers"):
             extract_palette({(255, 0, 0): bad_count}, k=4)
 
+    @pytest.mark.parametrize("bad_rgb", [(300, 0, 0), (1, 2), ("255", 0, 0), (True, 0, 0)])
+    def test_rgb_keys_must_be_valid_colors(self, bad_rgb):
+        with pytest.raises(ValueError, match="extract_palette expects three channel values"):
+            extract_palette({bad_rgb: 1}, k=4)
+
+    def test_invalid_rgb_key_raises_even_with_zero_count(self):
+        with pytest.raises(ValueError, match="extract_palette"):
+            extract_palette({(256, 0, 0): 0}, k=4)
+
+    def test_invalid_rgb_key_raises_before_clustering(self):
+        counts = _spread_colors(20)
+        counts[(0, 0, 300)] = 1
+        with pytest.raises(ValueError, match="extract_palette"):
+            extract_palette(counts, k=4)
+
 
 class TestClusteringPath:
     def test_two_color_groups(self):

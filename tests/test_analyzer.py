@@ -13,7 +13,13 @@ import pandas as pd
 import pytest
 from PIL import Image, ImageCms
 
-from color_analysis_tool import __version__
+from color_analysis_tool import (
+    ProfileRecord,
+    RunConfiguration,
+    TruncationRecord,
+    __version__,
+    color_spaces,
+)
 from color_analysis_tool.analyzer import (
     BatchResult,
     ColorConverter,
@@ -21,8 +27,16 @@ from color_analysis_tool.analyzer import (
     ImageAnalyzer,
     ImageInfo,
 )
+from color_analysis_tool.color_spaces.converter import cmyk_profile_record
+from color_analysis_tool.provenance import clean_profile_name
 
-from .helpers import bundled_profile_path, srgb_profile_bytes
+from .helpers import (
+    bundled_profile_bytes,
+    bundled_profile_digest,
+    bundled_profile_path,
+    sha256_bytes,
+    srgb_profile_bytes,
+)
 
 
 @pytest.fixture
@@ -135,7 +149,9 @@ class TestAnalyzeImage:
     def test_cmyk_is_icc_based_by_default(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
         assert result.colors[0].cmyk == ColorConverter.rgb_to_cmyk(255, 0, 0)
-        assert result.cmyk_profile == "FOGRA39 (ISO Coated v2)"
+        assert result.cmyk_profile == ProfileRecord(
+            "FOGRA39 (ISO Coated v2)", "assumed", bundled_profile_digest()
+        )
 
     def test_two_colors_detected(self, analyzer, two_color_image):
         result = analyzer.analyze_image(two_color_image)
@@ -275,7 +291,7 @@ class TestSaveAnalysisJson:
     ):
         schema = json.loads(
             resources.files("color_analysis_tool")
-            .joinpath("schemas/analysis-v1.json")
+            .joinpath("schemas/analysis-v2.json")
             .read_text(encoding="utf-8")
         )
         jsonschema.Draft202012Validator.check_schema(schema)
@@ -285,7 +301,7 @@ class TestSaveAnalysisJson:
             info = analyzer.analyze_image(image_path)
             analyzer.save_analysis(tmp_path, info, output_format="json")
             data = json.loads((tmp_path / f"{image_path.name}_analysis.json").read_text())
-            assert data["schema_version"] == "1.0"
+            assert data["schema_version"] == "2.0"
             assert data["software_version"] == __version__
             validator.validate(data)
 
@@ -331,19 +347,24 @@ class TestSaveAnalysisJson:
         info = analyzer.analyze_image(red_image)
         analyzer.save_analysis(tmp_path, info, output_format="json")
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
-        assert data["cmyk_profile"] == "FOGRA39 (ISO Coated v2)"
+        assert data["cmyk_profile"] == {
+            "display_name": "FOGRA39 (ISO Coated v2)",
+            "source": "assumed",
+            "sha256": bundled_profile_digest(),
+        }
 
     def test_json_records_stored_sort_order(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image, sort_by="brightness")
         analyzer.save_analysis(tmp_path, info, output_format="json")
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
-        assert data["sorted_by"] == "brightness"
+        assert data["run_configuration"]["sort_order"] == "brightness"
+        assert "sorted_by" not in data
 
     def test_json_explicit_sort_by_overrides_stored(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image, sort_by="hue")
         analyzer.save_analysis(tmp_path, info, sort_by="saturation", output_format="json")
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
-        assert data["sorted_by"] == "saturation"
+        assert data["run_configuration"]["sort_order"] == "saturation"
 
 
 # ── batch_process ─────────────────────────────────────────────────────────────
@@ -744,6 +765,47 @@ class TestSaveAnalysisDataframe:
         info = analyzer.analyze_image(fully_transparent_image)
         result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
         assert result.shape == (0, len(self.EXPECTED_COLUMNS))
+        assert result.attrs["dominant_color"] is None
+
+    def test_attrs_carry_schema_and_provenance(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image)
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        attrs = result.attrs
+        assert attrs["schema_version"] == "2.0"
+        assert attrs["software_version"] == __version__
+        assert attrs["filename"] == "two_color.png"
+        assert attrs["dimensions"] == {"width": 10, "height": 10}
+        assert attrs["format"] == "PNG"
+        assert attrs["dominant_color"] == list(info.dominant_color)
+        assert attrs["input_profile"] == {
+            "display_name": "sRGB",
+            "source": "assumed",
+            "sha256": None,
+        }
+        assert attrs["cmyk_profile"] == {
+            "display_name": "FOGRA39 (ISO Coated v2)",
+            "source": "assumed",
+            "sha256": bundled_profile_digest(),
+        }
+        config = attrs["run_configuration"]
+        assert config["extractor"] == "perceptual"
+        assert config["harmony_engine"] == "oklch"
+        assert config["cmyk_method"] == "icc"
+        assert config["distance_metric"] == "ciede2000"
+        assert config["max_colors"] == "auto"
+        assert config["k"] is None
+        assert config["seed"] == 0
+        assert config["merge_delta_e"] == 2.2
+        assert config["sample_cap"] == 4096
+        assert config["auto_palette_threshold"] == 256
+        assert config["auto_palette_size"] == 32
+        assert config["sort_order"] == "frequency"
+        assert config["truncation"] is None
+
+    def test_attrs_record_sort_override(self, analyzer, two_color_image, tmp_path):
+        info = analyzer.analyze_image(two_color_image)
+        result = analyzer.save_analysis(tmp_path, info, sort_by="hue", output_format="dataframe")
+        assert result.attrs["run_configuration"]["sort_order"] == "hue"
 
     def test_rows_without_contrast_have_null_contrast_columns(self, analyzer, tmp_path):
         result = analyzer.save_analysis(tmp_path, _multi_color_info(3), output_format="dataframe")
@@ -958,16 +1020,19 @@ class TestImageModes:
 class TestInputProfiles:
     def test_untagged_rgb_assumes_srgb(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
-        assert result.input_profile == "sRGB"
+        assert result.input_profile == ProfileRecord("sRGB", "assumed", None)
         assert result.dominant_color == (255, 0, 0)
 
     def test_embedded_srgb_profile_preserves_alpha(self, analyzer, tmp_path):
         img = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
         img.putpixel((0, 0), (0, 255, 0, 0))
         path = tmp_path / "embedded-rgba.png"
-        img.save(path, icc_profile=srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        img.save(path, icc_profile=profile_bytes)
         result = analyzer.analyze_image(path)
-        assert result.input_profile == "sRGB built-in"
+        assert result.input_profile == ProfileRecord(
+            "sRGB built-in", "embedded", sha256_bytes(profile_bytes)
+        )
         assert result.dominant_color == (255, 0, 0)
         assert result.colors[0].weight == 100.0
 
@@ -975,9 +1040,12 @@ class TestInputProfiles:
         path = tmp_path / "mis-tagged.png"
         Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=b"invalid profile")
         profile = tmp_path / "working-srgb.icc"
-        profile.write_bytes(srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        profile.write_bytes(profile_bytes)
         result = analyzer.analyze_image(path, input_profile=profile)
-        assert result.input_profile == "working-srgb.icc"
+        assert result.input_profile == ProfileRecord(
+            "working-srgb.icc", "explicit", sha256_bytes(profile_bytes)
+        )
         assert result.dominant_color == (255, 0, 0)
 
     def test_invalid_embedded_profile_returns_none(self, analyzer, tmp_path):
@@ -1006,7 +1074,9 @@ class TestInputProfiles:
         path = tmp_path / "untagged-cmyk.tiff"
         Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path)
         result = analyzer.analyze_image(path)
-        assert result.input_profile == "FOGRA39 (ISO Coated v2)"
+        assert result.input_profile == ProfileRecord(
+            "FOGRA39 (ISO Coated v2)", "assumed", bundled_profile_digest()
+        )
         assert result.dominant_color == (221, 43, 28)
         assert result.dominant_color != (255, 0, 0)
 
@@ -1016,21 +1086,28 @@ class TestInputProfiles:
             profile_data = profile_file.read()
         Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path, icc_profile=profile_data)
         result = analyzer.analyze_image(path)
-        assert result.input_profile == "ISO Coated v2 (ECI)"
+        assert result.input_profile == ProfileRecord(
+            "ISO Coated v2 (ECI)", "embedded", sha256_bytes(profile_data)
+        )
         assert result.dominant_color == (221, 43, 28)
 
     def test_palette_image_with_embedded_profile(self, analyzer, tmp_path):
         img = Image.new("P", (4, 4), color=0)
         img.putpalette([255, 0, 0] + [0, 0, 0] * 255)
         path = tmp_path / "palette-profile.png"
-        img.save(path, icc_profile=srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        img.save(path, icc_profile=profile_bytes)
         result = analyzer.analyze_image(path)
-        assert result.input_profile == "sRGB built-in"
+        assert result.input_profile == ProfileRecord(
+            "sRGB built-in", "embedded", sha256_bytes(profile_bytes)
+        )
         assert result.dominant_color == (255, 0, 0)
 
     def test_managed_ingestion_requires_littlecms(self, analyzer, red_image, tmp_path, monkeypatch):
         monkeypatch.setattr("color_analysis_tool.color_spaces.ingestion._HAS_IMAGECMS", False)
-        assert analyzer.analyze_image(red_image).input_profile == "sRGB"
+        assert analyzer.analyze_image(red_image).input_profile == ProfileRecord(
+            "sRGB", "assumed", None
+        )
         path = tmp_path / "untagged-cmyk.tiff"
         Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(path)
         with pytest.raises(RuntimeError, match="LittleCMS"):
@@ -1066,21 +1143,29 @@ class TestInputProfiles:
 
     def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, tmp_path, monkeypatch):
         path = tmp_path / "embedded-profile.png"
-        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=profile_bytes)
         monkeypatch.setattr(
             "color_analysis_tool.color_spaces.ingestion.ImageCms.getProfileName",
             lambda _: "   ",
         )
         result = analyzer.analyze_image(path)
-        assert result.input_profile == "Unnamed ICC profile"
+        assert result.input_profile == ProfileRecord(
+            "Unnamed ICC profile", "embedded", sha256_bytes(profile_bytes)
+        )
         analyzer.save_analysis(tmp_path, result, output_format="json")
         data = json.loads((tmp_path / "embedded-profile.png_analysis.json").read_text())
         schema = json.loads(
             resources.files("color_analysis_tool")
-            .joinpath("schemas/analysis-v1.json")
+            .joinpath("schemas/analysis-v2.json")
             .read_text(encoding="utf-8")
         )
         jsonschema.validate(data, schema)
+
+    def test_profile_name_control_characters_become_spaces(self):
+        assert clean_profile_name("Foo\nBar") == "Foo Bar"
+        assert clean_profile_name("A\tB\r\nC") == "A B C"
+        assert clean_profile_name(" \n\t ") == "Unnamed ICC profile"
 
     def test_input_profile_is_recorded_in_every_output(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -1093,18 +1178,23 @@ class TestInputProfiles:
         css = (tmp_path / "red.png_tokens.css").read_text()
         tokens = json.loads((tmp_path / "red.png_tokens.json").read_text())
         tailwind = (tmp_path / "red.png_tailwind.css").read_text()
-        assert "Input Profile: sRGB" in text
-        assert data["input_profile"] == "sRGB"
-        assert "Input profile: sRGB" in css
-        assert tokens["$metadata"]["input_profile"] == "sRGB"
-        assert "Input profile: sRGB" in tailwind
+        assert "Input Profile: sRGB [assumed]" in text
+        assert data["input_profile"] == {
+            "display_name": "sRGB",
+            "source": "assumed",
+            "sha256": None,
+        }
+        assert "Input profile: sRGB [assumed]" in css
+        assert tokens["$metadata"]["input_profile"] == data["input_profile"]
+        assert "Input profile: sRGB [assumed]" in tailwind
 
     def test_batch_forwards_input_profile(self, analyzer, tmp_path):
         input_dir = tmp_path / "input"
         input_dir.mkdir()
         Image.new("RGB", (4, 4), (255, 0, 0)).save(input_dir / "red.png")
         profile = tmp_path / "working-srgb.icc"
-        profile.write_bytes(srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        profile.write_bytes(profile_bytes)
         analyzer.batch_process(
             input_dir,
             tmp_path / "output",
@@ -1112,7 +1202,11 @@ class TestInputProfiles:
             input_profile=profile,
         )
         data = json.loads((tmp_path / "output/red.png_analysis.json").read_text())
-        assert data["input_profile"] == "working-srgb.icc"
+        assert data["input_profile"] == {
+            "display_name": "working-srgb.icc",
+            "source": "explicit",
+            "sha256": sha256_bytes(profile_bytes),
+        }
 
 
 # ── save_analysis edge cases ─────────────────────────────────────────────────
@@ -1158,18 +1252,53 @@ class TestAtomicWrites:
         from color_analysis_tool.io import exporters
 
         info = analyzer.analyze_image(red_image)
-        real_mkstemp = exporters.tempfile.mkstemp
-        prefixes = []
+        real_create = exporters._create_staging_file
+        names = []
+        modes = []
 
-        def recording_mkstemp(*args, **kwargs):
-            prefixes.append(kwargs["prefix"])
-            return real_mkstemp(*args, **kwargs)
+        def recording_create(directory, mode):
+            modes.append(mode)
+            fd, tmp_name = real_create(directory, mode)
+            names.append(os.path.basename(tmp_name))
+            return fd, tmp_name
 
-        monkeypatch.setattr(exporters.tempfile, "mkstemp", recording_mkstemp)
+        monkeypatch.setattr(exporters, "_create_staging_file", recording_create)
         analyzer.save_analysis(tmp_path, info, output_format="css")
 
-        assert len(prefixes) == 3
-        assert all(prefix.startswith(".") and len(prefix) <= 32 for prefix in prefixes)
+        assert len(names) == 3
+        assert modes == [0o666, 0o666, 0o666]
+        assert all(name.startswith(".") and len(name) <= 64 for name in names)
+
+    def test_staging_retries_on_existing_temp_file(self, tmp_path, monkeypatch):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / "report.txt"
+        collision = tmp_path / ".color-analysis-aaaaaaaaaaaaaaaa.tmp"
+        collision.write_text("existing", encoding="utf-8")
+        candidates = iter(["a" * 16, "b" * 16])
+        monkeypatch.setattr(exporters.secrets, "token_hex", lambda _n: next(candidates))
+        exporters._write_texts_atomic([(target, "content\n")])
+
+        assert target.read_text(encoding="utf-8") == "content\n"
+        assert collision.read_text(encoding="utf-8") == "existing"
+
+    def test_atomic_write_preserves_line_endings(self, tmp_path):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / "report.css"
+        exporters._write_texts_atomic([(target, "a\nb\r\nc\n")])
+        assert target.read_bytes() == b"a\nb\r\nc\n"
+
+    def test_atomic_write_does_not_change_process_umask(self, tmp_path, monkeypatch):
+        from color_analysis_tool.io import exporters
+
+        def fail_umask(_mask):
+            raise AssertionError("os.umask must not be called")
+
+        monkeypatch.setattr(exporters.os, "umask", fail_umask)
+        target = tmp_path / "report.txt"
+        exporters._write_texts_atomic([(target, "content\n")])
+        assert target.read_text(encoding="utf-8") == "content\n"
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX filename limits are 255 bytes")
     def test_long_destination_name_fits_bounded_temp_prefix(self, tmp_path):
@@ -1186,6 +1315,33 @@ class TestAtomicWrites:
         report = tmp_path / "red.png_analysis.txt"
         report.chmod(0o640)
         analyzer.save_analysis(tmp_path, info)
+        assert stat.S_IMODE(report.stat().st_mode) == 0o640
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_existing_report_stages_with_destination_mode(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        report = tmp_path / "red.png_analysis.txt"
+        report.chmod(0o640)
+        real_create = exporters._create_staging_file
+        requested_modes = []
+        staging_modes = []
+
+        def recording_create(directory, mode):
+            fd, tmp_name = real_create(directory, mode)
+            requested_modes.append(mode)
+            staging_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return fd, tmp_name
+
+        monkeypatch.setattr(exporters, "_create_staging_file", recording_create)
+        analyzer.save_analysis(tmp_path, info)
+
+        assert requested_modes == [0o640]
+        assert all((stage & ~0o640) == 0 for stage in staging_modes)
         assert stat.S_IMODE(report.stat().st_mode) == 0o640
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
@@ -1253,16 +1409,16 @@ class TestAtomicWrites:
             "red.png_tailwind.css",
         )
         expected = {name: (tmp_path / name).read_bytes() for name in names}
-        real_mkstemp = exporters.tempfile.mkstemp
+        real_create = exporters._create_staging_file
         calls = []
 
-        def failing_mkstemp(*args, **kwargs):
+        def failing_create(directory, mode):
             calls.append(1)
             if len(calls) == 2:
                 raise OSError("simulated staging failure")
-            return real_mkstemp(*args, **kwargs)
+            return real_create(directory, mode)
 
-        monkeypatch.setattr(exporters.tempfile, "mkstemp", failing_mkstemp)
+        monkeypatch.setattr(exporters, "_create_staging_file", failing_create)
         with pytest.raises(OSError, match="simulated staging failure"):
             analyzer.save_analysis(tmp_path, info, output_format="css")
 
@@ -1376,12 +1532,12 @@ class TestFilenameSanitization:
         # A newline in cmyk_profile must not forge extra report lines
         info = replace(
             self._info("plain.png"),
-            cmyk_profile="evil\nDominant Color: RGB(9, 9, 9)",
+            cmyk_profile=ProfileRecord("evil\nDominant Color: RGB(9, 9, 9)", "explicit", None),
         )
         analyzer.save_analysis(tmp_path, info)
         lines = (tmp_path / "plain.png_analysis.txt").read_text().split("\n")
         assert not any(line.startswith("Dominant Color: RGB(9") for line in lines)
-        assert any("CMYK (evil Dominant Color: RGB(9, 9, 9)):" in line for line in lines)
+        assert any("CMYK (evil Dominant Color: RGB(9, 9, 9) [explicit]):" in line for line in lines)
 
     def test_comment_terminator_and_control_chars_stripped(self):
         # Filenames cannot contain '/', so */ is defense in depth; control
@@ -1389,6 +1545,9 @@ class TestFilenameSanitization:
         from color_analysis_tool.io.exporters import _sanitize_display_name
 
         assert _sanitize_display_name("evil*/inject.png") == "evilinject.png"
+        assert _sanitize_display_name("x**// body") == "x body"
+        assert _sanitize_display_name("a*\x00/ b") == "a b"
+        assert _sanitize_display_name("**//") == ""
         assert _sanitize_display_name("a\x07b\x1b.png") == "ab.png"
         assert _sanitize_display_name("plain.png") == "plain.png"
 
@@ -1562,19 +1721,22 @@ class TestOutputTruncation:
         analyzer.save_analysis(tmp_path, _multi_color_info(5))
         content = (tmp_path / "multi.png_analysis.txt").read_text()
         assert "truncated to the first 2 of 5 colors" in content
+        assert "truncation=first 2 of 5 colors" in content
         assert content.count("Color #") == 2
 
     def test_json_truncated_from_key(self, analyzer, tmp_path, monkeypatch):
         monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
         analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="json")
         data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
-        assert data["truncated_from"] == 5
+        assert data["run_configuration"]["truncation"] == {"limit": 2, "original_count": 5}
+        assert "truncated_from" not in data
         assert len(data["colors"]) == 2
 
     def test_json_no_key_when_under_cap(self, analyzer, tmp_path, monkeypatch):
         monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 10)
         analyzer.save_analysis(tmp_path, _multi_color_info(5), output_format="json")
         data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
+        assert data["run_configuration"]["truncation"] is None
         assert "truncated_from" not in data
         assert len(data["colors"]) == 5
 
@@ -1586,7 +1748,11 @@ class TestOutputTruncation:
         tokens = json.loads((tmp_path / "multi.png_tokens.json").read_text())
         assert "truncated to the first 2 of 5 colors" in css
         assert "truncated to the first 2 of 5 colors" in theme
-        assert tokens["$metadata"]["truncated_from"] == 5
+        assert tokens["$metadata"]["run_configuration"]["truncation"] == {
+            "limit": 2,
+            "original_count": 5,
+        }
+        assert "truncated_from" not in tokens["$metadata"]
         # 2 capped colors (hex + oklch each) + dominant (hex + oklch)
         assert css.count("--color-") == 6
 
@@ -1594,7 +1760,10 @@ class TestOutputTruncation:
         # The built-in 1000-color cap guards output without any patching
         analyzer.save_analysis(tmp_path, _multi_color_info(1200), output_format="json")
         data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
-        assert data["truncated_from"] == 1200
+        assert data["run_configuration"]["truncation"] == {
+            "limit": 1000,
+            "original_count": 1200,
+        }
         assert len(data["colors"]) == 1000
 
 
@@ -1681,27 +1850,66 @@ class TestExtractors:
             red_image,
             cmyk_profile=bundled_profile_path(),
         )
-        assert result.cmyk_profile == bundled_profile_path()
+        assert result.cmyk_profile == ProfileRecord(
+            "ISOcoated_v2_eci.icc", "explicit", bundled_profile_digest()
+        )
 
-    def test_same_basename_profiles_keep_distinct_identity(self, analyzer, red_image, tmp_path):
+    def test_custom_cmyk_profile_is_read_once(self, analyzer, red_image, tmp_path, monkeypatch):
+        from color_analysis_tool.color_spaces import converter
+
+        profile = tmp_path / "press.icc"
+        profile_bytes = bundled_profile_bytes()
+        profile.write_bytes(profile_bytes)
+        real_read = converter._read_profile_bytes
+        reads = []
+
+        def counting_read(path):
+            reads.append(path)
+            return real_read(path)
+
+        monkeypatch.setattr(converter, "_read_profile_bytes", counting_read)
+        result = analyzer.analyze_image(red_image, cmyk_profile=profile)
+
+        assert len(reads) == 1
+        assert result.cmyk_profile == ProfileRecord(
+            "press.icc", "explicit", sha256_bytes(profile_bytes)
+        )
+
+    def test_same_content_profiles_share_sha256_identity(self, analyzer, red_image, tmp_path):
         first = tmp_path / "one" / "ISOcoated_v2_eci.icc"
         second = tmp_path / "two" / "ISOcoated_v2_eci.icc"
         first.parent.mkdir()
         second.parent.mkdir()
-        with open(bundled_profile_path(), "rb") as profile_file:
-            profile_data = profile_file.read()
+        profile_data = bundled_profile_bytes()
         first.write_bytes(profile_data)
         second.write_bytes(profile_data)
         first_result = analyzer.analyze_image(red_image, cmyk_profile=first)
         second_result = analyzer.analyze_image(red_image, cmyk_profile=second)
-        assert first_result.cmyk_profile == str(first)
-        assert second_result.cmyk_profile == str(second)
-        assert first_result.cmyk_profile != second_result.cmyk_profile
+        expected = ProfileRecord("ISOcoated_v2_eci.icc", "explicit", sha256_bytes(profile_data))
+        assert first_result.cmyk_profile == expected
+        assert second_result.cmyk_profile == expected
+
+    def test_same_basename_different_content_keeps_distinct_sha256(self, tmp_path):
+        first = tmp_path / "one" / "profile.icc"
+        second = tmp_path / "two" / "profile.icc"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        first.write_bytes(b"first profile bytes")
+        second.write_bytes(b"second profile bytes")
+        first_record = cmyk_profile_record(profile=first)
+        second_record = cmyk_profile_record(profile=second)
+        assert first_record.display_name == "profile.icc"
+        assert second_record.display_name == "profile.icc"
+        assert first_record.sha256 != second_record.sha256
+        assert first_record.sha256 == sha256_bytes(b"first profile bytes")
+        assert second_record.sha256 == sha256_bytes(b"second profile bytes")
 
     def test_cmyk_method_device_naive(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image, cmyk_method="device_naive")
         assert result.colors[0].cmyk == (0, 100, 100, 0)
-        assert result.cmyk_profile == "device_naive formula, no ICC profile"
+        assert result.cmyk_profile == ProfileRecord(
+            "device_naive formula, no ICC profile", "assumed", None
+        )
 
     def test_device_naive_label_ignores_custom_profile(self, analyzer, red_image):
         result = analyzer.analyze_image(
@@ -1709,7 +1917,9 @@ class TestExtractors:
             cmyk_method="device_naive",
             cmyk_profile=bundled_profile_path(),
         )
-        assert result.cmyk_profile == "device_naive formula, no ICC profile"
+        assert result.cmyk_profile == ProfileRecord(
+            "device_naive formula, no ICC profile", "assumed", None
+        )
 
     def test_cmyk_method_default_is_icc(self, analyzer, red_image):
         result = analyzer.analyze_image(red_image)
@@ -1735,7 +1945,24 @@ class TestOutputLabels:
         info = analyzer.analyze_image(red_image)
         analyzer.save_analysis(tmp_path, info)
         content = (tmp_path / "red.png_analysis.txt").read_text()
-        assert "CMYK (FOGRA39 (ISO Coated v2))" in content
+        assert "CMYK (FOGRA39 (ISO Coated v2) [assumed])" in content
+
+    def test_txt_records_run_configuration(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "red.png_analysis.txt").read_text()
+        assert (
+            "Run Configuration: extractor=perceptual, harmony_engine=oklch, "
+            "cmyk_method=icc, distance_metric=ciede2000, max_colors=auto, "
+            "k=none, seed=0, truncation=none"
+        ) in content
+
+    def test_txt_records_cluster_count(self, analyzer, high_color_image, tmp_path):
+        info = analyzer.analyze_image(high_color_image)
+        assert info.run_configuration.k == 32
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "high_color.png_analysis.txt").read_text()
+        assert "max_colors=auto, k=32, seed=0" in content
 
     def test_txt_contains_oklch(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -1803,6 +2030,30 @@ class TestContrastFlowThroughOutputs:
         ]
         assert any(e["wcag"]["vs_dominant"] is not None for e in entries)
 
+    def test_threshold_safe_ratio_reaches_all_outputs(self, analyzer, tmp_path):
+        img = Image.new("RGB", (10, 10), color=(0, 126, 183))
+        path = tmp_path / "threshold.png"
+        img.save(path)
+        info = analyzer.analyze_image(path)
+        analyzer.save_analysis(tmp_path, info)
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        df = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+
+        expected = {"ratio": 4.49, "aa": False, "aaa": False}
+        txt = (tmp_path / "threshold.png_analysis.txt").read_text()
+        assert "Contrast on white: 4.49:1 (AA: no, AAA: no)" in txt
+        data = json.loads((tmp_path / "threshold.png_analysis.json").read_text())
+        assert data["colors"][0]["wcag"]["on_white"] == expected
+        css = (tmp_path / "threshold.png_tokens.css").read_text()
+        assert "--color-1-contrast-on-white: 4.49;" in css
+        tokens = json.loads((tmp_path / "threshold.png_tokens.json").read_text())
+        extensions = tokens["palette"]["color-1"]["$extensions"]["com.color-analysis-tool"]
+        assert extensions["wcag"]["on_white"] == expected
+        assert df.loc[0, "wcag_on_white_ratio"] == 4.49
+        assert bool(df.loc[0, "wcag_on_white_aa"]) is False
+        assert bool(df.loc[0, "wcag_on_white_aaa"]) is False
+
 
 class TestContrastNoneGuard:
     """A ColorInfo built without a contrast report (v1-style construction)
@@ -1840,6 +2091,15 @@ class TestErrorContracts:
     def test_bad_cmyk_profile_path_raises(self, analyzer, red_image):
         with pytest.raises(OSError, match="cannot open profile"):
             analyzer.analyze_image(red_image, cmyk_profile="/nonexistent/profile.icc")
+
+    def test_incompatible_cmyk_profile_raises_value_error(
+        self, analyzer, red_image, fully_transparent_image, tmp_path
+    ):
+        profile = tmp_path / "srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        for image in (red_image, fully_transparent_image):
+            with pytest.raises(ValueError, match="cannot build sRGB to CMYK transform"):
+                analyzer.analyze_image(image, cmyk_profile=profile)
 
     def test_imagecms_missing_raises_runtime(self, monkeypatch):
         monkeypatch.setattr("color_analysis_tool.color_spaces.converter._HAS_IMAGECMS", False)
@@ -1923,12 +2183,161 @@ class TestBehaviorLocks:
         )
         for name in ("a", "b"):
             data = json.loads((output_dir / f"{name}.png_analysis.json").read_text())
-            assert data["cmyk_profile"] == bundled_profile_path()
+            assert data["cmyk_profile"] == {
+                "display_name": "ISOcoated_v2_eci.icc",
+                "source": "explicit",
+                "sha256": bundled_profile_digest(),
+            }
+            assert data["run_configuration"]["extractor"] == "legacy"
+            assert data["run_configuration"]["harmony_engine"] == "hsv_legacy"
             # hsv_legacy harmony for red: cyan; for green: magenta
             assert data["colors"][0]["harmonies"]["complementary"] in (
                 [[0, 255, 255]],
                 [[255, 0, 255]],
             )
+
+
+# ── run configuration provenance ───────────────────────────────────────────────
+
+
+class TestRunConfiguration:
+    def test_default_json_configuration(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        assert info.run_configuration == RunConfiguration()
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        config = json.loads((tmp_path / "red.png_analysis.json").read_text())["run_configuration"]
+        conditions = color_spaces.SRGB_VIEWING_CONDITIONS
+        assert config == {
+            "extractor": "perceptual",
+            "harmony_engine": "oklch",
+            "cmyk_method": "icc",
+            "distance_metric": "ciede2000",
+            "cam16_viewing_conditions": {
+                "xyz_white": [95.047, 100.0, 108.883],
+                "l_adapting": conditions.l_adapting,
+                "y_background": 20.0,
+                "surround": {"f": 1.0, "c": 0.69, "n_c": 1.0},
+                "discount_illuminant": True,
+            },
+            "max_colors": "auto",
+            "k": None,
+            "seed": 0,
+            "merge_delta_e": 2.2,
+            "sample_cap": 4096,
+            "auto_palette_threshold": 256,
+            "auto_palette_size": 32,
+            "sort_order": "frequency",
+            "truncation": None,
+        }
+
+    def test_explicit_options_in_json_configuration(self, analyzer, high_color_image, tmp_path):
+        info = analyzer.analyze_image(
+            high_color_image,
+            max_colors=8,
+            sort_by="hue",
+            extractor="legacy",
+            harmony_engine="hsv_legacy",
+            cmyk_method="device_naive",
+        )
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        config = json.loads((tmp_path / "high_color.png_analysis.json").read_text())[
+            "run_configuration"
+        ]
+        assert config["extractor"] == "legacy"
+        assert config["harmony_engine"] == "hsv_legacy"
+        assert config["cmyk_method"] == "device_naive"
+        assert config["max_colors"] == 8
+        assert config["k"] is None
+        assert config["sort_order"] == "hue"
+        assert config["truncation"] is None
+
+    def test_k_reflects_perceptual_clustering(self, analyzer, high_color_image):
+        auto = analyzer.analyze_image(high_color_image)
+        assert auto.run_configuration.max_colors == "auto"
+        assert auto.run_configuration.k == 32
+        explicit = analyzer.analyze_image(high_color_image, max_colors=8)
+        assert explicit.run_configuration.max_colors == 8
+        assert explicit.run_configuration.k == 8
+        unbounded = analyzer.analyze_image(high_color_image, max_colors=0)
+        assert unbounded.run_configuration.k is None
+
+    def test_k_none_when_clustering_skipped(self, analyzer, two_color_image, high_color_image):
+        low_explicit = analyzer.analyze_image(two_color_image, max_colors=5)
+        assert low_explicit.run_configuration.k is None
+        legacy = analyzer.analyze_image(high_color_image, extractor="legacy", max_colors=8)
+        assert legacy.run_configuration.k is None
+
+    def test_run_configuration_to_dict_includes_truncation(self):
+        config = RunConfiguration(
+            sort_order="hue",
+            truncation=TruncationRecord(limit=1000, original_count=1500),
+        )
+        data = config.to_dict()
+        assert data["sort_order"] == "hue"
+        assert data["truncation"] == {"limit": 1000, "original_count": 1500}
+
+    def test_explicit_profile_json_matches_schema(self, analyzer, red_image, tmp_path):
+        profile = tmp_path / "working-srgb.icc"
+        profile_bytes = srgb_profile_bytes()
+        profile.write_bytes(profile_bytes)
+        info = analyzer.analyze_image(red_image, input_profile=profile)
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        assert data["input_profile"] == {
+            "display_name": "working-srgb.icc",
+            "source": "explicit",
+            "sha256": sha256_bytes(profile_bytes),
+        }
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+
+    def test_legacy_v1_schema_validates_v1_documents(self):
+        v1_schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        v2_schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        document = {
+            "schema_version": "1.0",
+            "software_version": "3.4.0",
+            "filename": "legacy.png",
+            "dimensions": {"width": 1, "height": 1},
+            "format": "PNG",
+            "sorted_by": "frequency",
+            "cmyk_profile": "FOGRA39 (ISO Coated v2)",
+            "input_profile": "sRGB",
+            "dominant_color": [255, 0, 0],
+            "colors": [],
+            "truncated_from": 5,
+        }
+        jsonschema.validate(document, v1_schema)
+        assert not jsonschema.Draft202012Validator(v2_schema).is_valid(document)
+
+    def test_cmyk_profile_record_device_naive(self, tmp_path):
+        record = cmyk_profile_record(method="device_naive", profile=tmp_path / "missing.icc")
+        assert record == ProfileRecord("device_naive formula, no ICC profile", "assumed", None)
+
+    def test_cmyk_profile_record_rejects_unknown_method(self):
+        with pytest.raises(ValueError, match="method"):
+            cmyk_profile_record(method="magic")
+
+    def test_profile_record_rejects_unknown_source(self):
+        with pytest.raises(ValueError, match="source"):
+            ProfileRecord("sRGB", "guessed")
+
+    @pytest.mark.parametrize("digest", ["ABC", "A" * 64, "0" * 63, "g" * 64])
+    def test_profile_record_rejects_malformed_sha256(self, digest):
+        with pytest.raises(ValueError, match="sha256"):
+            ProfileRecord("sRGB", "explicit", digest)
 
 
 # ── branch coverage gap closures ───────────────────────────────────────────────

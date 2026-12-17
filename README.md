@@ -9,7 +9,7 @@
 
 A command-line tool and Python library for color-managed palette extraction, perceptual color difference, and accessibility contrast. Palette extraction runs deterministic k-means++ in OKLab (Ottosson 2020). Near-duplicate merging and distance queries default to CIEDE2000 (Sharma, Wu, and Dalal 2005), and the library distance API also accepts CAM16-UCS (Li et al. 2017). Built for computational color research, it reports WCAG 2.2 contrast and experimental APCA Lc values, and `color-analysis --verify-sources` reruns the published reference checks.
 
-v3.4.0 · released December 2026 · MIT
+v4.0.0 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -22,7 +22,7 @@ color-analysis photo.jpg output/
 
 Color is a primary analytical variable in digital humanities, computational aesthetics, design research, and cultural analytics, yet reproducible image color analysis often depends on fragmented toolchains. Browser-oriented palette libraries concentrate on RGB extraction, while Python color-science libraries supply conversions and appearance models without an image-level palette workflow. Practitioners therefore combine quantization scripts, ad hoc CMYK conversion, and separate contrast checks. Such pipelines are difficult to version, audit, and cite, and they seldom handle ICC input profiles, perceptual color difference, and provenance consistently.
 
-The Image Color Analysis Tool addresses this gap with a documented, deterministic pipeline for color-managed analysis in one pip-installable library and CLI. Embedded or explicit ICC profiles are transformed to sRGB before analysis, with the source profile recorded in reports and token metadata. Palette extraction clusters in OKLab (Ottosson 2020) with deterministic k-means++ and near-duplicate merging by CIEDE2000 (Sharma, Wu, and Dalal 2005), with CAM16-UCS (Li et al. 2017) available through the library distance API under declared viewing conditions. The tool reports WCAG 2.2 contrast ratios against white, black, and the dominant color alongside experimental APCA Lc values, generates fixed-offset OkLCh hue-rotation harmony candidates with CSS Color 4 gamut mapping, and performs ICC-based CMYK conversion (FOGRA39 by default, custom profiles supported). Schema-versioned JSON records software and input-profile provenance; plain-text reports, a pandas DataFrame API, and design-token exports (CSS custom properties, W3C Design Tokens, Tailwind CSS v4 `@theme`) support downstream research and design-system workflows. A researcher can process an image corpus in one batch command, cite the software through a persistent DOI, and rerun the published reference checks with `color-analysis --verify-sources`.
+The Image Color Analysis Tool addresses this gap with a documented, deterministic pipeline for color-managed analysis in one pip-installable library and CLI. Embedded or explicit ICC profiles are transformed to sRGB before analysis, with the source profile recorded in reports and token metadata. Palette extraction clusters in OKLab (Ottosson 2020) with deterministic k-means++ and near-duplicate merging by CIEDE2000 (Sharma, Wu, and Dalal 2005), with CAM16-UCS (Li et al. 2017) available through the library distance API under declared viewing conditions. The tool reports WCAG 2.2 contrast ratios against white, black, and the dominant color alongside experimental APCA Lc values, generates fixed-offset OkLCh hue-rotation harmony candidates with CSS Color 4 gamut mapping, and performs ICC-based CMYK conversion (FOGRA39 by default, custom profiles supported). Schema-versioned JSON records software version, profile provenance, and the effective run configuration. Design-token metadata records profile provenance and the effective run configuration. Plain-text reports, a pandas DataFrame API with provenance in `attrs`, and design-token exports (CSS custom properties, W3C Design Tokens, Tailwind CSS v4 `@theme`) support downstream research and design-system workflows. A researcher can process an image corpus in one batch command, cite the software through a persistent DOI, and rerun the published reference checks with `color-analysis --verify-sources`.
 
 ## Related projects
 
@@ -34,7 +34,8 @@ color-analysis-tool is a research instrument for computational color science. CI
 - **Multiple Color Spaces**: Support for RGB, HEX, CMYK, OKLab, OkLCh, CIELAB, and CIE XYZ color formats
 - **Perceptual Color Harmony**: Complementary, analogous, triadic, and tetradic harmonies by OkLCh hue rotation with CSS Color 4 gamut mapping; v1 HSV harmonies via `--harmony-engine hsv_legacy`
 - **Accessibility Report**: WCAG 2.2 contrast ratios (AA/AAA) against white, black, and the dominant color, plus experimental APCA Lc values, in text, JSON, and token outputs; the CSS custom-properties file carries the white and black ratios
-- **Color-Managed Ingestion**: Embedded and explicit ICC input profiles transformed to sRGB before analysis, with FOGRA39 decoding for untagged CMYK images and source-profile provenance in text, JSON, and design-token outputs
+- **Color-Managed Ingestion**: Embedded and explicit ICC input profiles transformed to sRGB before analysis, with FOGRA39 decoding for untagged CMYK images and profile provenance records in JSON, design-token, and DataFrame outputs
+- **Recorded Run Configuration**: JSON, design-token metadata, and DataFrame `attrs` record the extractor, harmony engine, CMYK method, distance metric and CAM16 viewing conditions, palette size controls, seed, merge threshold, sample cap, auto-palette threshold, sort order, and truncation
 - **On-Demand Source Verification**: `--verify-sources` reruns the published CIEDE2000, OKLab, WCAG 2.2, and APCA-W3 reference checks and reports the source versions used
 - **ICC-Managed CMYK**: ICC-based conversion through the bundled FOGRA39 profile (ISO Coated v2); custom profiles via `--cmyk-profile`; the v1 formula remains as `device_naive`
 - **Color Sorting Options**: `frequency` sorts by weight, `hue` by OkLCh hue, `saturation` by OkLCh chroma, and `brightness` by OkLCh lightness
@@ -95,8 +96,8 @@ pip install -e ".[dev]"
 The Dockerfile uses Python 3.13 and the resolved runtime versions in `requirements.lock`.
 
 ```bash
-docker build -t color-analysis-tool:3.4.0 .
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:3.4.0 /data/photo.jpg /data/output --format json
+docker build -t color-analysis-tool:4.0.0 .
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:4.0.0 /data/photo.jpg /data/output --format json
 ```
 
 The mount makes the current directory available as `/data`; input and output paths in the command refer to that mount.
@@ -105,7 +106,7 @@ The mount makes the current directory available as `/data`; input and output pat
 
 ### Color-managed input
 
-Embedded ICC profiles are transformed to the sRGB working space before pixel counting. Use `--input-profile PATH` or `input_profile=` to override an embedded profile or characterize an untagged scan. Untagged CMYK images use the bundled FOGRA39 profile; other untagged images are assumed to be sRGB. Alpha is preserved during ingestion: fully transparent pixels are excluded from the palette, and pixels with any nonzero alpha count with their original RGB channels rather than being blended against a background. The source profile is recorded in text, JSON, and design-token outputs; DataFrame color rows do not include provenance.
+Embedded ICC profiles are transformed to the sRGB working space before pixel counting. Use `--input-profile PATH` or `input_profile=` to override an embedded profile or characterize an untagged scan. Untagged CMYK images use the bundled FOGRA39 profile; other untagged images are assumed to be sRGB. Alpha is preserved during ingestion: fully transparent pixels are excluded from the palette, and pixels with any nonzero alpha count with their original RGB channels rather than being blended against a background. JSON and design-token metadata record the source profile as a provenance record with display name, source (`embedded`, `explicit`, or `assumed`), and SHA-256 for file-based profiles; text and CSS reports carry the display name and source, text reports include a compact run configuration summary, and DataFrame exports attach the same provenance under `DataFrame.attrs`.
 
 ### Command Line Interface
 
@@ -204,9 +205,13 @@ analyzer.batch_process('input/directory', 'output/directory', max_colors=32, out
 
 With the optional `pandas` extra installed, `output_format='dataframe'` returns a `pd.DataFrame` and writes no files. Each row is one palette color. Columns are grouped by prefix: `rgb_*`, `cmyk_*`, `oklab_*`, `oklch_*`, `lab_*`, `xyz_*`, `wcag_*`, and `apca_*`, alongside `hex` and `weight`. For example, `wcag_on_white_ratio`, `wcag_on_black_aa`, `wcag_vs_dominant_aaa`, `apca_on_white`, and `apca_on_black`. The `wcag_vs_dominant_*` columns are null for the dominant color itself and when a color has no contrast report.
 
+`DataFrame.attrs` carries the analysis provenance: `schema_version`, `software_version`, `filename`, `dimensions`, `format`, `dominant_color`, `input_profile`, `cmyk_profile`, and `run_configuration`. The profile and configuration records use the same shape as JSON output. pandas does not preserve `attrs` across all operations, so copy them explicitly when transforming a table.
+
 ```python
 palette_df = analyzer.save_analysis('output/directory', photo_info, output_format='dataframe')
 print(palette_df[['hex', 'weight', 'oklch_l', 'oklch_c', 'oklch_h', 'lab_l', 'xyz_y']])
+print(palette_df.attrs['input_profile'])
+print(palette_df.attrs['run_configuration']['distance_metric'])
 ```
 
 Harmonies are variable-length lists and remain on `ColorInfo.harmonies` rather than the tabular schema. `batch_process` accepts the file-based formats only (`txt`, `json`, and `css`). It validates its options and the input directory before processing, continues past per-file failures, and returns a `BatchResult` listing failed paths. The CLI exits with status 1 when any batch file fails or no supported images are found.
@@ -262,7 +267,8 @@ The tool generates a detailed analysis file for each image with the following in
 - WCAG 2.2 contrast ratios and experimental APCA Lc values
 - Color harmonies for each major color
 - Design tokens (CSS, W3C, Tailwind v4) when using `--format css`
-- A pandas DataFrame with flattened palette and contrast columns when using `output_format='dataframe'` from the Python API
+- Profile provenance records and the effective run configuration in JSON, design-token metadata, and DataFrame `attrs`, with profile source labels in text and CSS and a compact run configuration summary in text reports
+- A pandas DataFrame with flattened palette and contrast columns plus provenance in `DataFrame.attrs` when using `output_format='dataframe'` from the Python API
 
 **Plain text output** (`-f txt`, default):
 
@@ -270,7 +276,8 @@ The tool generates a detailed analysis file for each image with the following in
 Image Analysis for example.png
 Dimensions: 100x100
 Format: PNG
-Input Profile: sRGB
+Input Profile: sRGB [assumed]
+Run Configuration: extractor=perceptual, harmony_engine=oklch, cmyk_method=icc, distance_metric=ciede2000, max_colors=auto, k=none, seed=0, truncation=none
 Dominant Color: RGB(42, 157, 143)
 
 Colors (sorted by frequency):
@@ -278,7 +285,7 @@ Colors (sorted by frequency):
 Color #1:
   RGB: (42, 157, 143)
   HEX: #2a9d8f
-  CMYK (FOGRA39 (ISO Coated v2)): (79, 10, 49, 15)
+  CMYK (FOGRA39 (ISO Coated v2) [assumed]): (79, 10, 49, 15)
   OkLCh: oklch(0.6304 0.1013 183.0314)
   Weight: 25.0%
   Contrast on white: 3.32:1 (AA: no, AAA: no)
@@ -306,18 +313,47 @@ Color #2:
   ...
 ```
 
-**JSON output** (`-f json`; only the first of the four palette entries is shown). Each document records its schema and software versions. The packaged Draft 2020-12 schema is `color_analysis_tool/schemas/analysis-v1.json`.
+**JSON output** (`-f json`; only the first of the four palette entries is shown). Each document records its schema version, software version, profile provenance records, and effective run configuration. The packaged Draft 2020-12 schema is `color_analysis_tool/schemas/analysis-v2.json`; `analysis-v1.json` is retained unchanged for legacy documents, and [MIGRATION.md](MIGRATION.md) describes the 1.0 to 2.0 changes.
 
 ```json
 {
-  "schema_version": "1.0",
-  "software_version": "3.4.0",
+  "schema_version": "2.0",
+  "software_version": "4.0.0",
   "filename": "example.png",
   "dimensions": { "width": 100, "height": 100 },
   "format": "PNG",
-  "sorted_by": "frequency",
-  "cmyk_profile": "FOGRA39 (ISO Coated v2)",
-  "input_profile": "sRGB",
+  "input_profile": {
+    "display_name": "sRGB",
+    "source": "assumed",
+    "sha256": null
+  },
+  "cmyk_profile": {
+    "display_name": "FOGRA39 (ISO Coated v2)",
+    "source": "assumed",
+    "sha256": "128dc02f7246cc3807af0323695379f64151a8f27a587736acc59f8b6ce894b8"
+  },
+  "run_configuration": {
+    "extractor": "perceptual",
+    "harmony_engine": "oklch",
+    "cmyk_method": "icc",
+    "distance_metric": "ciede2000",
+    "cam16_viewing_conditions": {
+      "xyz_white": [95.047, 100.0, 108.883],
+      "l_adapting": 4.074366543152521,
+      "y_background": 20.0,
+      "surround": { "f": 1.0, "c": 0.69, "n_c": 1.0 },
+      "discount_illuminant": true
+    },
+    "max_colors": "auto",
+    "k": null,
+    "seed": 0,
+    "merge_delta_e": 2.2,
+    "sample_cap": 4096,
+    "auto_palette_threshold": 256,
+    "auto_palette_size": 32,
+    "sort_order": "frequency",
+    "truncation": null
+  },
   "dominant_color": [42, 157, 143],
   "colors": [
     {
@@ -385,7 +421,41 @@ Color #2:
 ```json
 {
   "$schema": "https://design-tokens.github.io/community-group/format/",
-  "$metadata": { "source": "example.png", "input_profile": "sRGB" },
+  "$metadata": {
+    "source": "example.png",
+    "input_profile": {
+      "display_name": "sRGB",
+      "source": "assumed",
+      "sha256": null
+    },
+    "cmyk_profile": {
+      "display_name": "FOGRA39 (ISO Coated v2)",
+      "source": "assumed",
+      "sha256": "128dc02f7246cc3807af0323695379f64151a8f27a587736acc59f8b6ce894b8"
+    },
+    "run_configuration": {
+      "extractor": "perceptual",
+      "harmony_engine": "oklch",
+      "cmyk_method": "icc",
+      "distance_metric": "ciede2000",
+      "cam16_viewing_conditions": {
+        "xyz_white": [95.047, 100.0, 108.883],
+        "l_adapting": 4.074366543152521,
+        "y_background": 20.0,
+        "surround": { "f": 1.0, "c": 0.69, "n_c": 1.0 },
+        "discount_illuminant": true
+      },
+      "max_colors": "auto",
+      "k": null,
+      "seed": 0,
+      "merge_delta_e": 2.2,
+      "sample_cap": 4096,
+      "auto_palette_threshold": 256,
+      "auto_palette_size": 32,
+      "sort_order": "frequency",
+      "truncation": null
+    }
+  },
   "palette": {
     "color-1": {
       "$type": "color",
@@ -428,14 +498,14 @@ Color #2:
 
 ## Requirements
 
-- Python 3.11 or higher
+- Python 3.11 or higher (tested on 3.11 through 3.14)
 - Pillow >= 13.0.0 (with LittleCMS support for ICC conversion, bundled in the official wheels)
 - tqdm >= 4.65.0
 - pandas >= 2.0.0 (optional, for DataFrame output; install with `color-analysis-tool[pandas]`)
 
 ## Contributing
 
-Contributions are welcome. For major changes, open an issue first to discuss what you would like to change. Development setup, documentation conventions, and the pull request process are described in [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are welcome, including feature suggestions, bug reports, test cases, and documentation corrections. See [CONTRIBUTING.md](CONTRIBUTING.md) for suggestion guidelines, development setup, documentation conventions, and the pull request process.
 
 ## Citation
 
@@ -447,10 +517,9 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {3.4.0},
+  version      = {4.0.0},
   year         = {2026},
-  url          = {https://github.com/MichailSemoglou/color-analysis-tool},
-  doi          = {10.5281/zenodo.25295919}
+  url          = {https://github.com/MichailSemoglou/color-analysis-tool}
 }
 ```
 

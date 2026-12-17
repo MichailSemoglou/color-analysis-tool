@@ -244,7 +244,9 @@ def format_verification_report(results: Sequence[SourceVerification]) -> str:
         for failure in result.failures:
             lines.append(f"  FAIL {failure}")
     lines.append("")
-    if all(result.ok for result in results):
+    if not results:
+        lines.append("No reference checks were run.")
+    elif all(result.ok for result in results):
         lines.append("All reference checks passed.")
     else:
         lines.append("Reference verification failed.")

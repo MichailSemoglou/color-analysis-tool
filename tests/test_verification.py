@@ -112,3 +112,9 @@ class TestFormatVerificationReport:
         assert "FAIL pair 1: expected 2.0425, got -1.0000" in report
         assert "Reference verification failed." in report
         assert "All reference checks passed." not in report
+
+    def test_empty_results_report(self):
+        report = format_verification_report([])
+        assert "No reference checks were run." in report
+        assert "All reference checks passed." not in report
+        assert "Reference verification failed." not in report

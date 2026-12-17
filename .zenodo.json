@@ -29,10 +29,10 @@
   ],
   "access_right": "open",
   "language": "eng",
-  "version": "3.4.0",
+  "version": "4.0.0",
   "related_identifiers": [
     {
-      "identifier": "https://doi.org/10.5281/zenodo.25236942",
+      "identifier": "https://doi.org/10.5281/zenodo.25295919",
       "relation": "isNewVersionOf",
       "scheme": "doi"
     },

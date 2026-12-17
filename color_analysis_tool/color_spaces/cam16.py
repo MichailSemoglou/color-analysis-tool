@@ -44,6 +44,15 @@ _UCS_C1 = 0.007
 _UCS_C2 = 0.0228
 
 
+def _apply_cat16(x: float, y: float, z: float) -> Tuple[float, float, float]:
+    """Apply the CAT16 matrix to CIE XYZ."""
+    return (
+        _M16[0][0] * x + _M16[0][1] * y + _M16[0][2] * z,
+        _M16[1][0] * x + _M16[1][1] * y + _M16[1][2] * z,
+        _M16[2][0] * x + _M16[2][1] * y + _M16[2][2] * z,
+    )
+
+
 @dataclass(frozen=True)
 class Surround:
     """Surround induction factors for CAM16 viewing conditions.
@@ -91,10 +100,21 @@ class ViewingConditions:
     discount_illuminant: bool = False
 
     def __post_init__(self) -> None:
-        """Reject non-finite or non-positive viewing-condition values."""
+        """Reject invalid viewing-condition values and adapted white points.
+
+        Raises:
+            ValueError: If xyz_white does not hold three components, if a
+                viewing-condition value is not finite and positive, or if
+                the CAT16-adapted white point is not finite and positive.
+        """
+        if len(self.xyz_white) != 3:
+            raise ValueError("xyz_white must contain three XYZ components")
         values = (*self.xyz_white, self.l_adapting, self.y_background)
         if not all(math.isfinite(value) and value > 0.0 for value in values):
             raise ValueError("Viewing conditions must be finite and positive")
+        adapted = _apply_cat16(*self.xyz_white)
+        if not all(math.isfinite(value) and value > 0.0 for value in adapted):
+            raise ValueError("CAT16-adapted white point must be finite and positive")
 
 
 # sRGB viewing preset: D65 white on the 0-100 XYZ scale, adapting
@@ -144,15 +164,6 @@ def _safe_divide(numerator: float, denominator: float) -> float:
     if denominator == 0.0:
         return 0.0
     return numerator / denominator
-
-
-def _apply_cat16(x: float, y: float, z: float) -> Tuple[float, float, float]:
-    """Apply the CAT16 matrix to CIE XYZ."""
-    return (
-        _M16[0][0] * x + _M16[0][1] * y + _M16[0][2] * z,
-        _M16[1][0] * x + _M16[1][1] * y + _M16[1][2] * z,
-        _M16[2][0] * x + _M16[2][1] * y + _M16[2][2] * z,
-    )
 
 
 def _compress_channel(channel: float, f_l: float) -> float:
@@ -281,12 +292,22 @@ def xyz_to_cam16_ucs(xyz: XYZ, conditions: ViewingConditions) -> CAM16UCS:
 
     Returns:
         CAM16-UCS triple (J', a', b').
+
+    Raises:
+        ValueError: If CAM16 colorfulness falls at or below -1 / 0.0228,
+            where the CAM16-UCS colorfulness compression is undefined.
     """
     correlates = xyz_to_cam16(xyz, conditions)
     j_prime = ((1.0 + 100.0 * _UCS_C1) * correlates.lightness) / (
         1.0 + _UCS_C1 * correlates.lightness
     )
-    m_prime = (1.0 / _UCS_C2) * math.log1p(_UCS_C2 * correlates.colorfulness)
+    scaled = _UCS_C2 * correlates.colorfulness
+    if 1.0 + scaled <= 0.0:
+        raise ValueError(
+            "CAM16 colorfulness falls at or below -1 / 0.0228; "
+            "CAM16-UCS colorfulness compression is undefined"
+        )
+    m_prime = (1.0 / _UCS_C2) * math.log1p(scaled)
     hue = math.radians(correlates.hue)
     return (
         j_prime,
@@ -304,6 +325,10 @@ def rgb_to_cam16_ucs(rgb: RGB, conditions: ViewingConditions = SRGB_VIEWING_COND
 
     Returns:
         CAM16-UCS triple (J', a', b').
+
+    Raises:
+        ValueError: If rgb does not hold three channel values in 0-255,
+            or if CAM16 colorfulness falls at or below -1 / 0.0228.
     """
     x, y, z = rgb_to_xyz(rgb)
     return xyz_to_cam16_ucs((x * 100.0, y * 100.0, z * 100.0), conditions)
