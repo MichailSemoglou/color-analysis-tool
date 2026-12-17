@@ -43,7 +43,9 @@ class ContrastAgainst:
 
     Attributes:
         background: RGB background color the ratio is computed against
-        wcag_ratio: WCAG 2.2 contrast ratio (1.0-21.0)
+        wcag_ratio: WCAG 2.2 contrast ratio (1.0-21.0), rounded to two
+            decimals without crossing the AA or AAA threshold; conformance
+            verdicts use the unrounded ratio
         wcag_aa: True when the ratio meets WCAG 2.2 AA for normal text
         wcag_aaa: True when the ratio meets WCAG 2.2 AAA for normal text
         apca_lc: APCA Lc value; EXPERIMENTAL, not a WCAG criterion.
@@ -145,8 +147,30 @@ def apca_contrast(text_rgb: RGB, background_rgb: RGB) -> float:
     return 0.0 if sapc > -_APCA_CLIP else (sapc + _APCA_OFFSET) * 100.0
 
 
+def _display_wcag_ratio(ratio: float) -> float:
+    """Round a WCAG ratio for display without crossing a threshold.
+
+    Args:
+        ratio: Exact WCAG 2.2 contrast ratio.
+
+    Returns:
+        Ratio rounded to two decimals, except when rounding would turn a
+        value below the AA or AAA threshold into the threshold or above;
+        those values round down so the stored ratio agrees with the
+        wcag_aa and wcag_aaa verdicts.
+    """
+    rounded = round(ratio, 2)
+    for threshold in (WCAG_AA_NORMAL, WCAG_AAA_NORMAL):
+        if ratio < threshold <= rounded:
+            return math.floor(ratio * 100.0) / 100.0
+    return rounded
+
+
 def contrast_against(rgb: RGB, background: RGB) -> ContrastAgainst:
     """WCAG 2.2 and APCA contrast of one color against a background.
+
+    WCAG conformance verdicts use the exact ratio; the stored wcag_ratio
+    is rounded to two decimals without crossing the AA or AAA threshold.
 
     Args:
         rgb: RGB color to score
@@ -164,7 +188,7 @@ def contrast_against(rgb: RGB, background: RGB) -> ContrastAgainst:
     ratio = wcag_contrast(rgb, background)
     return ContrastAgainst(
         background=background,
-        wcag_ratio=round(ratio, 2),
+        wcag_ratio=_display_wcag_ratio(ratio),
         wcag_aa=ratio >= WCAG_AA_NORMAL,
         wcag_aaa=ratio >= WCAG_AAA_NORMAL,
         apca_lc=round(apca_contrast(rgb, background), 1),

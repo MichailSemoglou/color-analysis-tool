@@ -74,6 +74,21 @@ class TestContrastAgainst:
         assert contrast_against(WHITE, BLACK).wcag_aaa is True
         assert contrast_against((128, 128, 128), WHITE).wcag_aaa is False
 
+    def test_ratio_never_rounds_across_aa_threshold(self):
+        # Exact ratio is 4.4986: rounds to 4.50 at two decimals, but the
+        # stored value must stay below AA when the verdict is false
+        result = contrast_against((0, 126, 183), WHITE)
+        assert result.wcag_aa is False
+        assert result.wcag_ratio == 4.49
+
+    def test_ratio_never_rounds_across_aaa_threshold(self):
+        # Exact ratio is 6.9986: rounds to 7.00 at two decimals, but the
+        # stored value must stay below AAA when the verdict is false
+        result = contrast_against((10, 75, 215), WHITE)
+        assert result.wcag_aa is True
+        assert result.wcag_aaa is False
+        assert result.wcag_ratio == 6.99
+
 
 class TestContrastReport:
     def test_structure(self):
