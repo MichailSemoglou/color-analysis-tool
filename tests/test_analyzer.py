@@ -1027,10 +1027,11 @@ class TestInputProfiles:
         img = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
         img.putpixel((0, 0), (0, 255, 0, 0))
         path = tmp_path / "embedded-rgba.png"
-        img.save(path, icc_profile=srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        img.save(path, icc_profile=profile_bytes)
         result = analyzer.analyze_image(path)
         assert result.input_profile == ProfileRecord(
-            "sRGB built-in", "embedded", sha256_bytes(srgb_profile_bytes())
+            "sRGB built-in", "embedded", sha256_bytes(profile_bytes)
         )
         assert result.dominant_color == (255, 0, 0)
         assert result.colors[0].weight == 100.0
@@ -1094,10 +1095,11 @@ class TestInputProfiles:
         img = Image.new("P", (4, 4), color=0)
         img.putpalette([255, 0, 0] + [0, 0, 0] * 255)
         path = tmp_path / "palette-profile.png"
-        img.save(path, icc_profile=srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        img.save(path, icc_profile=profile_bytes)
         result = analyzer.analyze_image(path)
         assert result.input_profile == ProfileRecord(
-            "sRGB built-in", "embedded", sha256_bytes(srgb_profile_bytes())
+            "sRGB built-in", "embedded", sha256_bytes(profile_bytes)
         )
         assert result.dominant_color == (255, 0, 0)
 
@@ -1141,14 +1143,15 @@ class TestInputProfiles:
 
     def test_whitespace_profile_name_uses_nonempty_fallback(self, analyzer, tmp_path, monkeypatch):
         path = tmp_path / "embedded-profile.png"
-        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=srgb_profile_bytes())
+        profile_bytes = srgb_profile_bytes()
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(path, icc_profile=profile_bytes)
         monkeypatch.setattr(
             "color_analysis_tool.color_spaces.ingestion.ImageCms.getProfileName",
             lambda _: "   ",
         )
         result = analyzer.analyze_image(path)
         assert result.input_profile == ProfileRecord(
-            "Unnamed ICC profile", "embedded", sha256_bytes(srgb_profile_bytes())
+            "Unnamed ICC profile", "embedded", sha256_bytes(profile_bytes)
         )
         analyzer.save_analysis(tmp_path, result, output_format="json")
         data = json.loads((tmp_path / "embedded-profile.png_analysis.json").read_text())
