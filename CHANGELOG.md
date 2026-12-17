@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-18
+
+### Added
+
+- Analysis JSON, design-token `$metadata`, and DataFrame `attrs` carry the effective run configuration: extractor, harmony engine, CMYK method, distance metric and CAM16 viewing conditions, `max_colors`, `k`, seed, merge threshold, sample cap, auto-palette threshold and size, sort order, and truncation
+- `input_profile` and `cmyk_profile` are provenance records with `display_name`, `source` (`embedded`, `explicit`, or `assumed`), and SHA-256 for file-based profiles, including the bundled FOGRA39 profile
+- Packaged `analysis-v2.json` JSON Schema; `analysis-v1.json` is retained unchanged for archived 1.0 documents
+- `ProfileRecord`, `TruncationRecord`, and `RunConfiguration` exported from the top-level package
+- Python 3.14 support, tested in CI and declared in package classifiers
+
+### Changed
+
+- **BREAKING**: Analysis JSON bumps `schema_version` from `1.0` to `2.0`; in analysis JSON and design-token `$metadata`, `input_profile` and `cmyk_profile` change from strings to provenance records, and `sorted_by` and `truncated_from` move under `run_configuration`; see [MIGRATION.md](MIGRATION.md) for the migration path
+- **BREAKING**: `ImageInfo.input_profile` and `ImageInfo.cmyk_profile` change from strings to `ProfileRecord` objects; use `.display_name` for the previous display label
+- pandas DataFrame exports attach schema, file, profile, and run-configuration metadata to `DataFrame.attrs` while keeping the same color columns
+- Custom profile labels use the profile basename rather than the full supplied path; text and CSS reports show the sanitized display name and source in square brackets, and text reports include a compact run configuration summary
+
+### Fixed
+
+- WCAG contrast ratios in text, JSON, design-token, CSS, and DataFrame outputs no longer round across the AA or AAA threshold while the reported conformance flag remains false
+- `rgb_to_cmyk_batch` validates the method, LittleCMS availability, and the ICC profile before returning early for empty input; unreadable or unparseable custom profiles raise `OSError`, and profiles that cannot build an sRGB to CMYK transform raise `ValueError`
+- `extract_palette` raises `ValueError` for malformed RGB keys, including entries whose count is zero
+- `ViewingConditions` rejects wrong-length white points and non-positive or non-finite CAT16-adapted white points; CAM16-UCS conversions raise `ValueError` when colorfulness leaves the compression domain
+- `ProfileRecord` rejects unknown `source` values and malformed or non-lowercase `sha256` digests with `ValueError`
+- `clean_profile_name` replaces non-printable characters with spaces so profile names do not lose word boundaries
+- `format_verification_report` reports that no reference checks were run when the result list is empty instead of claiming all reference checks passed
+- Atomic report writes keep LF line endings unchanged, preserve existing file permissions without changing the process umask, and sanitize nested comment terminators in display names
+- `ImageAnalyzer.analyze_image` documents the `ValueError`, `OSError`, and `RuntimeError` conditions of profile handling
+
 ## [3.4.0] - 2026-12-16
 
 ### Added
@@ -261,6 +290,7 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[4.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.4.0...v4.0.0
 [3.4.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.1.0...v3.2.0
