@@ -1,5 +1,91 @@
 # Migration Guides
 
+## Analysis JSON schema 1.0 to 2.0
+
+Analysis JSON documents now report `schema_version: "2.0"` and validate
+against the packaged `color_analysis_tool/schemas/analysis-v2.json` schema.
+The 1.0 schema remains at `color_analysis_tool/schemas/analysis-v1.json`
+unchanged, so archived 1.0 documents keep validating against it. Dispatch
+on `schema_version` and pick the matching schema file:
+
+```python
+import json
+from importlib import resources
+
+import jsonschema
+
+SCHEMAS = {"1.0": "analysis-v1.json", "2.0": "analysis-v2.json"}
+schema = json.loads(
+    resources.files("color_analysis_tool")
+    .joinpath("schemas", SCHEMAS[document["schema_version"]])
+    .read_text(encoding="utf-8")
+)
+jsonschema.validate(document, schema)
+```
+
+### Profile fields are provenance records
+
+`input_profile` and `cmyk_profile` changed from strings to objects:
+
+```json
+{
+  "display_name": "FOGRA39 (ISO Coated v2)",
+  "source": "assumed",
+  "sha256": "128dc02f7246cc3807af0323695379f64151a8f27a587736acc59f8b6ce894b8"
+}
+```
+
+`display_name` is the human-readable profile or method label: the built-in
+label for untagged inputs and the bundled CMYK profile, the embedded
+profile name, or the profile basename for custom profile files. `source`
+is `"embedded"`, `"explicit"`, or `"assumed"`. `sha256` is the lowercase
+SHA-256 digest of the profile bytes when a profile file backs the
+conversion, including the bundled FOGRA39 profile even when its source is
+`"assumed"`. It is `null` for the assumed sRGB working space and for
+formula-only conversions such as `device_naive`.
+
+A 1.0 document records only the display string. It does not record whether
+a profile was embedded, supplied explicitly, or assumed, nor its bytes, so
+those values cannot be recovered reliably. Keep 1.0 documents under the
+1.0 schema and re-analyze the source image to obtain complete 2.0
+provenance.
+
+The Python API changes in the same way: `ImageInfo.input_profile` and
+`ImageInfo.cmyk_profile` are `ProfileRecord` objects rather than strings,
+and `convert_image_to_srgb` returns a `ProfileRecord` as its second value.
+Use `record.display_name` for the previous label; `record.source` and
+`record.sha256` provide the provenance fields.
+
+### Run configuration and moved fields
+
+Top-level `sorted_by` moved to `run_configuration.sort_order`, and
+top-level `truncated_from` moved to `run_configuration.truncation`, which
+is either `null` or an object:
+
+```json
+{ "limit": 1000, "original_count": 1204 }
+```
+
+`run_configuration` is a required object that records the effective
+pipeline settings: `extractor`, `harmony_engine`, `cmyk_method`,
+`distance_metric`, `cam16_viewing_conditions`, `max_colors`, `k`, `seed`,
+`merge_delta_e`, `sample_cap`, `auto_palette_threshold`,
+`auto_palette_size`, `sort_order`, and `truncation`. `k` is the cluster
+count requested from perceptual clustering and `null` otherwise, for
+example when the image had no more unique colors than the requested
+palette size or when `extractor` is `"legacy"`; near-duplicate merging can
+leave fewer colors in the output than `k`. `cam16_viewing_conditions`
+records `xyz_white`, `l_adapting`, `y_background`, `surround`, and
+`discount_illuminant`.
+
+Design-token `$metadata` follows the same shape: `input_profile` and
+`cmyk_profile` are records and `run_configuration` is present. DataFrame
+exports from `output_format='dataframe'` attach `schema_version`,
+`software_version`, `filename`, `dimensions`, `format`, `dominant_color`,
+`input_profile`, `cmyk_profile`, and `run_configuration` under
+`DataFrame.attrs`. Note that pandas does not preserve `attrs` across all
+operations, so copy them explicitly when transforming a table.
+
 ## Python 3.10 support removed in v3.0.0
 
 Version 3.0.0 requires Python 3.11 or newer because the minimum Pillow
@@ -90,7 +176,8 @@ color-analysis photo.jpg output/ --cmyk-method device_naive
 
 A different press condition can be supplied with `--cmyk-profile PATH`
 or the `profile` argument. The profile behind the values is recorded in
-JSON output (`cmyk_profile`) and in the CMYK label of text reports.
+JSON output (`cmyk_profile`, now a provenance record with the display
+name, source, and SHA-256) and in the CMYK label of text reports.
 
 ## The Tailwind artifact is now Tailwind v4 CSS
 
