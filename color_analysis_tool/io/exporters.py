@@ -149,15 +149,18 @@ def _existing_mode(target: Path) -> Optional[int]:
         return None
 
 
-def _create_staging_file(directory: Path) -> Tuple[int, str]:
+def _create_staging_file(directory: Path, mode: int) -> Tuple[int, str]:
     """Create a uniquely named staging file in directory.
 
-    The file is opened with mode 0o666 so the kernel applies the process
-    umask, avoiding any process-wide umask change. A bounded prefix keeps
-    long destination names within filesystem filename limits.
+    The file is opened with the supplied permission bits so the kernel
+    applies the process umask, avoiding any process-wide umask change.
+    Existing destinations pass their own mode, so the staging file is
+    never readable more widely than the report it replaces. A bounded
+    prefix keeps long destination names within filesystem filename limits.
 
     Args:
         directory: Directory that will hold the staging file.
+        mode: Requested permission bits before the process umask.
 
     Returns:
         Open file descriptor and path of the created staging file.
@@ -170,7 +173,7 @@ def _create_staging_file(directory: Path) -> Tuple[int, str]:
         name = f"{_STAGING_PREFIX}{secrets.token_hex(8)}{_STAGING_SUFFIX}"
         path = directory / name
         try:
-            fd = os.open(path, flags, 0o666)
+            fd = os.open(path, flags, mode)
         except FileExistsError:
             continue
         return fd, str(path)
@@ -179,9 +182,11 @@ def _create_staging_file(directory: Path) -> Tuple[int, str]:
 def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
     """Write several text files, staging them before replacing targets.
 
-    Existing destinations keep their permission bits, and new files respect
-    the process umask. Staging files are created with a bounded name, and
-    content is written with LF line endings unchanged on every platform.
+    Existing destinations keep their permission bits during staging and
+    after replacement, so a private report is never staged with broader
+    access; new files respect the process umask. Staging files are created
+    with a bounded name, and content is written with LF line endings
+    unchanged on every platform.
 
     Args:
         files: Pairs of destination path and text content.
@@ -193,7 +198,7 @@ def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
     try:
         for target, content in files:
             mode = _existing_mode(target)
-            fd, tmp_name = _create_staging_file(target.parent)
+            fd, tmp_name = _create_staging_file(target.parent, mode if mode is not None else 0o666)
             staged.append((tmp_name, target))
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(content)

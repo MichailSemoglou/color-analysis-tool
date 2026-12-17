@@ -1251,9 +1251,11 @@ class TestAtomicWrites:
         info = analyzer.analyze_image(red_image)
         real_create = exporters._create_staging_file
         names = []
+        modes = []
 
-        def recording_create(directory):
-            fd, tmp_name = real_create(directory)
+        def recording_create(directory, mode):
+            modes.append(mode)
+            fd, tmp_name = real_create(directory, mode)
             names.append(os.path.basename(tmp_name))
             return fd, tmp_name
 
@@ -1261,6 +1263,7 @@ class TestAtomicWrites:
         analyzer.save_analysis(tmp_path, info, output_format="css")
 
         assert len(names) == 3
+        assert modes == [0o666, 0o666, 0o666]
         assert all(name.startswith(".") and len(name) <= 64 for name in names)
 
     def test_staging_retries_on_existing_temp_file(self, tmp_path, monkeypatch):
@@ -1309,6 +1312,33 @@ class TestAtomicWrites:
         report = tmp_path / "red.png_analysis.txt"
         report.chmod(0o640)
         analyzer.save_analysis(tmp_path, info)
+        assert stat.S_IMODE(report.stat().st_mode) == 0o640
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_existing_report_stages_with_destination_mode(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        from color_analysis_tool.io import exporters
+
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info)
+        report = tmp_path / "red.png_analysis.txt"
+        report.chmod(0o640)
+        real_create = exporters._create_staging_file
+        requested_modes = []
+        staging_modes = []
+
+        def recording_create(directory, mode):
+            fd, tmp_name = real_create(directory, mode)
+            requested_modes.append(mode)
+            staging_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return fd, tmp_name
+
+        monkeypatch.setattr(exporters, "_create_staging_file", recording_create)
+        analyzer.save_analysis(tmp_path, info)
+
+        assert requested_modes == [0o640]
+        assert all((stage & ~0o640) == 0 for stage in staging_modes)
         assert stat.S_IMODE(report.stat().st_mode) == 0o640
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
@@ -1379,11 +1409,11 @@ class TestAtomicWrites:
         real_create = exporters._create_staging_file
         calls = []
 
-        def failing_create(directory):
+        def failing_create(directory, mode):
             calls.append(1)
             if len(calls) == 2:
                 raise OSError("simulated staging failure")
-            return real_create(directory)
+            return real_create(directory, mode)
 
         monkeypatch.setattr(exporters, "_create_staging_file", failing_create)
         with pytest.raises(OSError, match="simulated staging failure"):
