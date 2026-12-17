@@ -519,7 +519,8 @@ If you use this software in your research, please cite it using the metadata in 
   title        = {Color Analysis Tool},
   version      = {4.0.0},
   year         = {2026},
-  url          = {https://github.com/MichailSemoglou/color-analysis-tool}
+  url          = {https://github.com/MichailSemoglou/color-analysis-tool},
+  doi          = {10.5281/zenodo.25338875}
 }
 ```
 
