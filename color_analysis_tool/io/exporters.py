@@ -15,25 +15,26 @@ import json
 import logging
 import os
 import re
+import secrets
 import stat
-import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 
 from .. import __version__
+from ..provenance import ProfileRecord, TruncationRecord
 
 if TYPE_CHECKING:
     import pandas as pd
 
     from ..accessibility import ContrastAgainst, ContrastReport
-    from ..analyzer import ColorInfo, ImageInfo
+    from ..analyzer import ColorInfo, ImageInfo, RunConfiguration
 
 logger = logging.getLogger(__name__)
 
 VALID_OUTPUT_FORMATS = {"txt", "json", "css", "dataframe"}
 VALID_SORT_OPTIONS: set[str] = {"frequency", "hue", "saturation", "brightness"}
-ANALYSIS_SCHEMA_VERSION = "1.0"
+ANALYSIS_SCHEMA_VERSION = "2.0"
 
 # Hard cap on colors written by file exporters (safety valve for max_colors=0)
 MAX_OUTPUT_COLORS = 1000
@@ -79,12 +80,20 @@ _DATAFRAME_COLUMNS = (
 def _sanitize_display_name(name: str) -> str:
     """Return a filename safe to embed in generated reports and comments.
 
-    Strips block-comment terminators, line breaks, and control characters
-    so a hostile filename cannot inject content into generated files.
+    Normalizes line breaks to spaces, drops non-printable characters, and
+    strips block-comment terminators in a loop so neither control-character
+    removal nor nesting can leave a terminator behind.
     """
-    name = name.replace("*/", "")
     name = re.sub(r"[\r\n\u2028\u2029]+", " ", name)
-    return "".join(c for c in name if c.isprintable())
+    name = "".join(c for c in name if c.isprintable())
+    while "*/" in name:
+        name = name.replace("*/", "")
+    return name
+
+
+def _profile_label(profile: ProfileRecord) -> str:
+    """Return a sanitized profile name with its provenance source."""
+    return f"{_sanitize_display_name(profile.display_name)} [{profile.source}]"
 
 
 def _safe_output_stem(name: str) -> str:
@@ -128,26 +137,51 @@ def validate_sort_by(sort_by: object) -> str:
     return sort_by
 
 
-def _target_mode(target: Path) -> int:
-    """Return the permission mode for a staged replacement of target.
+_STAGING_PREFIX = ".color-analysis-"
+_STAGING_SUFFIX = ".tmp"
 
-    Existing destinations keep their permission bits. New destinations use
-    the standard file creation mode filtered by the process umask.
-    """
+
+def _existing_mode(target: Path) -> Optional[int]:
+    """Return the permission bits of an existing destination, or None."""
     try:
         return stat.S_IMODE(target.stat().st_mode)
     except FileNotFoundError:
-        current_umask = os.umask(0)
-        os.umask(current_umask)
-        return 0o666 & ~current_umask
+        return None
+
+
+def _create_staging_file(directory: Path) -> Tuple[int, str]:
+    """Create a uniquely named staging file in directory.
+
+    The file is opened with mode 0o666 so the kernel applies the process
+    umask, avoiding any process-wide umask change. A bounded prefix keeps
+    long destination names within filesystem filename limits.
+
+    Args:
+        directory: Directory that will hold the staging file.
+
+    Returns:
+        Open file descriptor and path of the created staging file.
+
+    Raises:
+        OSError: If the file cannot be created.
+    """
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    while True:
+        name = f"{_STAGING_PREFIX}{secrets.token_hex(8)}{_STAGING_SUFFIX}"
+        path = directory / name
+        try:
+            fd = os.open(path, flags, 0o666)
+        except FileExistsError:
+            continue
+        return fd, str(path)
 
 
 def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
     """Write several text files, staging them before replacing targets.
 
     Existing destinations keep their permission bits, and new files respect
-    the process umask. Temporary files use a short prefix so long destination
-    names still fit within filesystem filename limits.
+    the process umask. Staging files are created with a bounded name, and
+    content is written with LF line endings unchanged on every platform.
 
     Args:
         files: Pairs of destination path and text content.
@@ -158,14 +192,13 @@ def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
     staged: List[Tuple[str, Path]] = []
     try:
         for target, content in files:
-            mode = _target_mode(target)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=target.parent, prefix=".color-analysis-", suffix=".tmp"
-            )
+            mode = _existing_mode(target)
+            fd, tmp_name = _create_staging_file(target.parent)
             staged.append((tmp_name, target))
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(content)
-            os.chmod(tmp_name, mode)
+            if mode is not None:
+                os.chmod(tmp_name, mode)
         for tmp_name, target in staged:
             os.replace(tmp_name, target)
     except BaseException:
@@ -262,11 +295,63 @@ def _dataframe_row(color: "ColorInfo") -> Dict[str, object]:
     return row
 
 
-def _analysis_dataframe(image_info: "ImageInfo") -> "pd.DataFrame":
+def _effective_run_configuration(
+    image_info: "ImageInfo", sort_by: str, truncated_from: Optional[int]
+) -> RunConfiguration:
+    """Return the run configuration with export-time sort and truncation."""
+    truncation = (
+        TruncationRecord(limit=MAX_OUTPUT_COLORS, original_count=truncated_from)
+        if truncated_from is not None
+        else None
+    )
+    return replace(image_info.run_configuration, sort_order=sort_by, truncation=truncation)
+
+
+def _run_configuration_dict(
+    image_info: "ImageInfo", sort_by: str, truncated_from: Optional[int]
+) -> Dict[str, object]:
+    """Return the run configuration as a JSON-ready dictionary."""
+    return _effective_run_configuration(image_info, sort_by, truncated_from).to_dict()
+
+
+def _run_configuration_summary(configuration: RunConfiguration) -> str:
+    """Return a single-line human-readable summary of the run configuration."""
+    truncation = configuration.truncation
+    truncation_text = (
+        f"first {truncation.limit} of {truncation.original_count} colors"
+        if truncation is not None
+        else "none"
+    )
+    k = "none" if configuration.k is None else configuration.k
+    return (
+        f"Run Configuration: extractor={configuration.extractor}, "
+        f"harmony_engine={configuration.harmony_engine}, "
+        f"cmyk_method={configuration.cmyk_method}, "
+        f"distance_metric={configuration.distance_metric}, "
+        f"max_colors={configuration.max_colors}, k={k}, "
+        f"seed={configuration.seed}, truncation={truncation_text}"
+    )
+
+
+def _provenance_records(
+    image_info: "ImageInfo", sort_by: str, truncated_from: Optional[int] = None
+) -> Dict[str, object]:
+    """Return profile and run-configuration provenance as JSON-ready dicts."""
+    return {
+        "input_profile": image_info.input_profile.to_dict(),
+        "cmyk_profile": image_info.cmyk_profile.to_dict(),
+        "run_configuration": _run_configuration_dict(image_info, sort_by, truncated_from),
+    }
+
+
+def _analysis_dataframe(image_info: "ImageInfo", sort_by: str) -> "pd.DataFrame":
     """Return the palette as a DataFrame with one row per color.
 
     pandas is imported lazily so the base install keeps Pillow and tqdm as
-    its only runtime dependencies.
+    its only runtime dependencies. Run provenance is attached to
+    DataFrame.attrs as initial metadata without adding columns to the color
+    schema. pandas does not preserve attrs across all operations, so copy
+    them explicitly when transforming a table.
     """
     try:
         import pandas as pd
@@ -277,7 +362,24 @@ def _analysis_dataframe(image_info: "ImageInfo") -> "pd.DataFrame":
         ) from exc
 
     rows = [_dataframe_row(color) for color in image_info.colors]
-    return pd.DataFrame(rows, columns=list(_DATAFRAME_COLUMNS))
+    frame = pd.DataFrame(rows, columns=list(_DATAFRAME_COLUMNS))
+    frame.attrs.update(
+        {
+            "schema_version": ANALYSIS_SCHEMA_VERSION,
+            "software_version": __version__,
+            "filename": image_info.filename,
+            "dimensions": {
+                "width": image_info.dimensions[0],
+                "height": image_info.dimensions[1],
+            },
+            "format": image_info.format,
+            "dominant_color": (
+                list(image_info.dominant_color) if image_info.dominant_color else None
+            ),
+            **_provenance_records(image_info, sort_by, None),
+        }
+    )
+    return frame
 
 
 def save_analysis(
@@ -302,8 +404,10 @@ def save_analysis(
             stylesheet, a W3C Design Token JSON file, and a Tailwind CSS v4
             @theme file. 'dataframe' returns a pandas DataFrame with one row
             per color, flattened RGB, CMYK, OKLab, OkLCh, CIELAB, CIE XYZ,
-            WCAG 2.2, and APCA columns; the installed pandas package is
-            required.
+            WCAG 2.2, and APCA columns, with profile and run-configuration
+            provenance in DataFrame.attrs; pandas does not preserve attrs
+            across all operations, so copy them explicitly when transforming
+            a table; the installed pandas package is required.
         input_base: Base input directory used to mirror subdirectory
             structure inside output_dir for batch processing.
         file_path: Original file path; used with input_base to compute
@@ -326,7 +430,7 @@ def save_analysis(
     sort_by = validate_sort_by(sort_by)
 
     if output_format == "dataframe":
-        return _analysis_dataframe(image_info)
+        return _analysis_dataframe(image_info, sort_by)
 
     # Safety valve: bound file exporter output even for unbounded analyses
     # (max_colors=0 on a high-color image)
@@ -373,16 +477,19 @@ def _save_txt(
     Args:
         output_file: Destination file path.
         image_info: ImageInfo object containing the analysis results.
-        sort_by: The sorting criterion used (recorded in the header).
+        sort_by: The sorting criterion used (recorded in the header and
+            in the run configuration).
         truncated_from: When set, the original color count before
             truncation; a note is recorded in the report.
     """
-    cmyk_profile = _sanitize_display_name(image_info.cmyk_profile)
+    cmyk_profile = _profile_label(image_info.cmyk_profile)
+    configuration = _effective_run_configuration(image_info, sort_by, truncated_from)
     lines = [
         f"Image Analysis for {_sanitize_display_name(image_info.filename)}",
         f"Dimensions: {image_info.dimensions[0]}x{image_info.dimensions[1]}",
         f"Format: {image_info.format}",
-        f"Input Profile: {_sanitize_display_name(image_info.input_profile)}",
+        f"Input Profile: {_profile_label(image_info.input_profile)}",
+        _run_configuration_summary(configuration),
     ]
 
     if image_info.dominant_color:
@@ -452,9 +559,10 @@ def _save_json(
     Args:
         output_file: Destination file path.
         image_info: ImageInfo object containing the analysis results.
-        sort_by: The sorting criterion used (recorded as sorted_by).
+        sort_by: The sorting criterion used (recorded in the run
+            configuration).
         truncated_from: When set, the original color count before
-            truncation; recorded under the truncated_from key.
+            truncation; recorded in the run configuration truncation record.
     """
     data: Dict[str, object] = {
         "schema_version": ANALYSIS_SCHEMA_VERSION,
@@ -462,9 +570,7 @@ def _save_json(
         "filename": image_info.filename,
         "dimensions": {"width": image_info.dimensions[0], "height": image_info.dimensions[1]},
         "format": image_info.format,
-        "sorted_by": sort_by,
-        "cmyk_profile": image_info.cmyk_profile,
-        "input_profile": image_info.input_profile,
+        **_provenance_records(image_info, sort_by, truncated_from),
         "dominant_color": list(image_info.dominant_color) if image_info.dominant_color else None,
         "colors": [
             {
@@ -480,8 +586,6 @@ def _save_json(
             for c in image_info.colors
         ],
     }
-    if truncated_from:
-        data["truncated_from"] = truncated_from
     _write_texts_atomic([(output_file, json.dumps(data, indent=2))])
     logger.info(f"Analysis saved to {output_file}")
 
@@ -513,7 +617,7 @@ def _save_css(
 
     stem = _safe_output_stem(image_info.filename)
     colors = image_info.colors
-    input_profile = _sanitize_display_name(image_info.input_profile)
+    input_profile = _profile_label(image_info.input_profile)
 
     # --- CSS custom properties -----------------------------------------
     css_lines = [
@@ -576,10 +680,8 @@ def _save_css(
         }
     metadata: Dict[str, object] = {
         "source": stem,
-        "input_profile": input_profile,
+        **_provenance_records(image_info, sort_by, truncated_from),
     }
-    if truncated_from:
-        metadata["truncated_from"] = truncated_from
     tokens_wrapper = {
         "$schema": "https://design-tokens.github.io/community-group/format/",
         "$metadata": metadata,

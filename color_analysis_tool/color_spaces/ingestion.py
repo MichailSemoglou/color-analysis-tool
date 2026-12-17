@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - Pillow wheels always bundle lcms
     ImageCms = None  # type: ignore[assignment]
     _HAS_IMAGECMS = False
 
+from ..provenance import ProfileRecord, clean_profile_name, sha256_hex
 from .converter import DEFAULT_CMYK_PROFILE, DEFAULT_CMYK_PROFILE_NAME
 
 
@@ -27,18 +28,10 @@ class InputProfileError(OSError):
     """An explicit input ICC profile cannot be loaded."""
 
 
-def _clean_profile_name(name: str) -> str:
-    """Return a single-line printable profile name for reports."""
-    return (
-        " ".join("".join(char for char in name if char.isprintable()).split())
-        or "Unnamed ICC profile"
-    )
-
-
 def convert_image_to_srgb(
     image: Image.Image,
     input_profile: Optional[Union[str, Path]] = None,
-) -> Tuple[Image.Image, str]:
+) -> Tuple[Image.Image, ProfileRecord]:
     """Convert an image to RGBA in the sRGB working space.
 
     An explicit profile overrides an embedded profile. Embedded profiles are
@@ -51,7 +44,7 @@ def convert_image_to_srgb(
         input_profile: Optional path to an explicit source ICC profile
 
     Returns:
-        RGBA image in sRGB and the display name of the source profile used
+        RGBA image in sRGB and a ProfileRecord describing the source profile
 
     Raises:
         InputProfileError: If input_profile cannot be loaded
@@ -61,20 +54,29 @@ def convert_image_to_srgb(
     """
     embedded_profile = image.info.get("icc_profile")
     if input_profile is None and not embedded_profile and image.mode != "CMYK":
-        return image.convert("RGBA"), "sRGB"
+        return image.convert("RGBA"), ProfileRecord("sRGB", "assumed", None)
     if not _HAS_IMAGECMS:
         raise RuntimeError("ICC input conversion requires Pillow with LittleCMS (ImageCms) support")
 
     if input_profile is not None:
+        profile_path = Path(input_profile)
         try:
-            source_profile = ImageCms.ImageCmsProfile(str(input_profile))
+            profile_bytes = profile_path.read_bytes()
+            source_profile = ImageCms.ImageCmsProfile(io.BytesIO(profile_bytes))
         except (OSError, ValueError, ImageCms.PyCMSError) as exc:
             raise InputProfileError(f"cannot open profile: {input_profile}") from exc
-        profile_name = _clean_profile_name(Path(input_profile).name)
+        profile_record = ProfileRecord(
+            clean_profile_name(profile_path.name), "explicit", sha256_hex(profile_bytes)
+        )
     elif embedded_profile:
         try:
-            source_profile = ImageCms.ImageCmsProfile(io.BytesIO(embedded_profile))
-            profile_name = _clean_profile_name(ImageCms.getProfileName(source_profile))
+            embedded_bytes = bytes(embedded_profile)
+            source_profile = ImageCms.ImageCmsProfile(io.BytesIO(embedded_bytes))
+            profile_record = ProfileRecord(
+                clean_profile_name(ImageCms.getProfileName(source_profile)),
+                "embedded",
+                sha256_hex(embedded_bytes),
+            )
         except ImageCms.PyCMSError as exc:
             raise ValueError(f"Cannot read embedded ICC profile: {exc}") from exc
     else:
@@ -85,7 +87,9 @@ def convert_image_to_srgb(
             .read_bytes()
         )
         source_profile = ImageCms.ImageCmsProfile(io.BytesIO(profile_data))
-        profile_name = DEFAULT_CMYK_PROFILE_NAME
+        profile_record = ProfileRecord(
+            DEFAULT_CMYK_PROFILE_NAME, "assumed", sha256_hex(profile_data)
+        )
 
     source_mode = {"RGBA": "RGB", "LA": "L"}.get(image.mode, image.mode)
     if source_mode not in {"RGB", "CMYK", "L", "LAB"}:
@@ -104,4 +108,4 @@ def convert_image_to_srgb(
     except ImageCms.PyCMSError as exc:
         raise ValueError(f"Cannot transform image to sRGB: {exc}") from exc
     converted.putalpha(image.convert("RGBA").getchannel("A"))
-    return converted, profile_name
+    return converted, profile_record

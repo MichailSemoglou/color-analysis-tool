@@ -4,7 +4,7 @@ import pytest
 
 from color_analysis_tool.analyzer import ColorConverter
 
-from .helpers import bundled_profile_path
+from .helpers import bundled_profile_path, srgb_profile_bytes
 
 
 class TestRgbToHex:
@@ -187,8 +187,9 @@ class TestRgbToCmykBatch:
     def test_empty_list(self):
         assert ColorConverter.rgb_to_cmyk_batch([]) == []
 
-    def test_empty_list_ignores_profile(self):
-        assert ColorConverter.rgb_to_cmyk_batch([], profile="/nonexistent/profile.icc") == []
+    def test_empty_list_still_validates_profile(self):
+        with pytest.raises(OSError, match="cannot open profile"):
+            ColorConverter.rgb_to_cmyk_batch([], profile="/nonexistent/profile.icc")
 
     def test_empty_list_still_validates_method(self):
         with pytest.raises(ValueError, match="method"):
@@ -205,6 +206,24 @@ class TestRgbToCmykBatch:
     def test_bad_profile_path_raises(self):
         with pytest.raises(OSError, match="cannot open profile"):
             ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile="/nonexistent/profile.icc")
+
+    def test_unparseable_profile_raises_oserror(self, tmp_path):
+        profile = tmp_path / "garbage.icc"
+        profile.write_bytes(b"not an ICC profile")
+        with pytest.raises(OSError, match="cannot open profile"):
+            ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=profile)
+
+    def test_incompatible_profile_raises_value_error(self, tmp_path):
+        profile = tmp_path / "srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        with pytest.raises(ValueError, match="cannot build sRGB to CMYK transform"):
+            ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=profile)
+
+    def test_empty_list_rejects_incompatible_profile(self, tmp_path):
+        profile = tmp_path / "srgb.icc"
+        profile.write_bytes(srgb_profile_bytes())
+        with pytest.raises(ValueError, match="cannot build sRGB to CMYK transform"):
+            ColorConverter.rgb_to_cmyk_batch([], profile=profile)
 
     def test_custom_profile_path_matches_default(self):
         batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=bundled_profile_path())

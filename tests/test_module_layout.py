@@ -7,11 +7,13 @@ from color_analysis_tool import exporters as legacy_exporters
 from color_analysis_tool.analyzer import BatchResult
 from color_analysis_tool.analyzer import ColorConverter as AnalyzerColorConverter
 from color_analysis_tool.analyzer import ColorHarmony as AnalyzerColorHarmony
+from color_analysis_tool.analyzer import RunConfiguration
 from color_analysis_tool.color_spaces import cam16, core, distance
 from color_analysis_tool.color_spaces.converter import ColorConverter
 from color_analysis_tool.extractors import clustering
 from color_analysis_tool.harmonics import ColorHarmony
 from color_analysis_tool.io import exporters
+from color_analysis_tool.provenance import ProfileRecord, TruncationRecord
 
 
 def test_color_spaces_package_preserves_core_exports():
@@ -43,3 +45,9 @@ def test_io_and_legacy_exporters_share_implementation():
 
 def test_package_exports_batch_result():
     assert color_analysis_tool.BatchResult is BatchResult
+
+
+def test_package_exports_provenance_records():
+    assert color_analysis_tool.ProfileRecord is ProfileRecord
+    assert color_analysis_tool.TruncationRecord is TruncationRecord
+    assert color_analysis_tool.RunConfiguration is RunConfiguration

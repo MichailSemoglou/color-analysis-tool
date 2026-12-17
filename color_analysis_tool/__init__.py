@@ -47,7 +47,9 @@ from .analyzer import (
     ColorInfo,
     ImageAnalyzer,
     ImageInfo,
+    RunConfiguration,
 )
+from .provenance import ProfileRecord, TruncationRecord
 
 __all__ = [
     "__version__",
@@ -57,4 +59,7 @@ __all__ = [
     "ColorConverter",
     "ColorHarmony",
     "ImageAnalyzer",
+    "ProfileRecord",
+    "RunConfiguration",
+    "TruncationRecord",
 ]
