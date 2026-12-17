@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Dict, Optional
 
 
@@ -86,8 +85,3 @@ def clean_profile_name(name: str) -> str:
 def sha256_hex(data: bytes) -> str:
     """Return the lowercase SHA-256 hex digest of bytes."""
     return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    """Return the lowercase SHA-256 hex digest of a file's contents."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()

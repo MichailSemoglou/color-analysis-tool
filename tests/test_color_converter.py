@@ -4,7 +4,7 @@ import pytest
 
 from color_analysis_tool.analyzer import ColorConverter
 
-from .helpers import bundled_profile_path, srgb_profile_bytes
+from .helpers import bundled_profile_bytes, bundled_profile_path, srgb_profile_bytes
 
 
 class TestRgbToHex:
@@ -228,6 +228,36 @@ class TestRgbToCmykBatch:
     def test_custom_profile_path_matches_default(self):
         batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=bundled_profile_path())
         assert batch == ColorConverter.rgb_to_cmyk_batch(self.SAMPLE)
+
+    def test_transform_cache_keyed_by_profile_content(self, tmp_path, monkeypatch):
+        from color_analysis_tool.color_spaces import converter
+
+        first_bytes = bundled_profile_bytes()
+        first = tmp_path / "first.icc"
+        second = tmp_path / "second.icc"
+        first.write_bytes(first_bytes)
+        second.write_bytes(first_bytes)
+        real_build = converter.ImageCms.buildTransformFromOpenProfiles
+        builds = []
+
+        def counting_build(*args, **kwargs):
+            builds.append(1)
+            return real_build(*args, **kwargs)
+
+        monkeypatch.setattr(converter.ImageCms, "buildTransformFromOpenProfiles", counting_build)
+        ColorConverter._cached_cmyk_transform.cache_clear()
+        batch = ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=first)
+        assert ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=second) == batch
+        assert len(builds) == 1
+
+        changed_bytes = bytearray(first_bytes)
+        # ICC header byte 24 is part of the creation timestamp; changing it
+        # alters the digest while keeping the profile valid.
+        changed_bytes[24] ^= 1
+        first.write_bytes(bytes(changed_bytes))
+        assert ColorConverter.rgb_to_cmyk_batch(self.SAMPLE, profile=first) == batch
+        assert len(builds) == 2
+        ColorConverter._cached_cmyk_transform.cache_clear()
 
 
 class TestPerceptualConverters:

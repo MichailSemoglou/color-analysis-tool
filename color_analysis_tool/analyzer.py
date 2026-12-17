@@ -15,6 +15,7 @@ from .color_spaces.converter import (
     DEFAULT_CMYK_PROFILE_NAME,
     DEVICE_NAIVE_CMYK_PROFILE_NAME,
     ColorConverter,
+    _cmyk_batch_with_record,
     cmyk_profile_record,
 )
 from .color_spaces.core import RGB
@@ -441,12 +442,9 @@ class ImageAnalyzer:
         elif sort_by == "brightness":
             entries.sort(key=lambda item: oklch_values[item[0]][0], reverse=True)
 
-        # Resolve the CMYK provenance record first so an unreadable custom
-        # profile raises the same error even when the palette is empty
-        cmyk_record = cmyk_profile_record(method=cmyk_method, profile=cmyk_profile)
-
-        # One ICC transform for the whole palette, not one per color
-        cmyk_values = ColorConverter.rgb_to_cmyk_batch(
+        # Read an explicit CMYK profile once so provenance and transform use
+        # the same bytes, and validate it even when the palette is empty
+        cmyk_record, cmyk_values = _cmyk_batch_with_record(
             [rgb for rgb, _ in entries], method=cmyk_method, profile=cmyk_profile
         )
 

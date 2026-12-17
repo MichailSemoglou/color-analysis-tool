@@ -1821,6 +1821,27 @@ class TestExtractors:
             "ISOcoated_v2_eci.icc", "explicit", bundled_profile_digest()
         )
 
+    def test_custom_cmyk_profile_is_read_once(self, analyzer, red_image, tmp_path, monkeypatch):
+        from color_analysis_tool.color_spaces import converter
+
+        profile = tmp_path / "press.icc"
+        profile_bytes = bundled_profile_bytes()
+        profile.write_bytes(profile_bytes)
+        real_read = converter._read_profile_bytes
+        reads = []
+
+        def counting_read(path):
+            reads.append(path)
+            return real_read(path)
+
+        monkeypatch.setattr(converter, "_read_profile_bytes", counting_read)
+        result = analyzer.analyze_image(red_image, cmyk_profile=profile)
+
+        assert len(reads) == 1
+        assert result.cmyk_profile == ProfileRecord(
+            "press.icc", "explicit", sha256_bytes(profile_bytes)
+        )
+
     def test_same_content_profiles_share_sha256_identity(self, analyzer, red_image, tmp_path):
         first = tmp_path / "one" / "ISOcoated_v2_eci.icc"
         second = tmp_path / "two" / "ISOcoated_v2_eci.icc"
@@ -2267,6 +2288,10 @@ class TestRunConfiguration:
         }
         jsonschema.validate(document, v1_schema)
         assert not jsonschema.Draft202012Validator(v2_schema).is_valid(document)
+
+    def test_cmyk_profile_record_device_naive(self, tmp_path):
+        record = cmyk_profile_record(method="device_naive", profile=tmp_path / "missing.icc")
+        assert record == ProfileRecord("device_naive formula, no ICC profile", "assumed", None)
 
     def test_cmyk_profile_record_rejects_unknown_method(self):
         with pytest.raises(ValueError, match="method"):
