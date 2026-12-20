@@ -26,7 +26,7 @@ def _source_files(source: Path) -> set[Path]:
         if path.is_file()
         and not generated_directories.intersection(path.parts)
         and path.name != ".DS_Store"
-        and path.suffix not in {".pyc", ".pyo"}
+        and path.suffix not in {".pyc", ".pyo", ".log"}
     }
 
 

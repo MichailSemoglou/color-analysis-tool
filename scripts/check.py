@@ -58,7 +58,7 @@ def _codespell() -> None:
 def main() -> None:
     """Run selected checks, or the full gate when no checks are named."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checks", nargs="*")
+    parser.add_argument("checks", nargs="*", help=f"checks to run: {', '.join(CHECK_NAMES)}")
     args = parser.parse_args()
     unknown = [check for check in args.checks if check not in CHECK_NAMES]
     if unknown:

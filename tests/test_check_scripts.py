@@ -58,6 +58,18 @@ def test_unknown_check_is_rejected(monkeypatch):
     assert exc_info.value.code == 2
 
 
+def test_help_lists_supported_checks(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["scripts/check.py", "--help"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        check_script.main()
+
+    assert exc_info.value.code == 0
+    output = capsys.readouterr().out
+    for name in check_script.CHECK_NAMES:
+        assert name in output
+
+
 def _write_sdist(path, root, members):
     with tarfile.open(path, "w:gz") as archive:
         for name, content in members.items():
@@ -129,6 +141,7 @@ def test_wheel_accepts_source_parity_and_generated_metadata(tmp_path):
     (source / "__init__.py").write_text("init", encoding="utf-8")
     (source / "cli.py").write_text("cli", encoding="utf-8")
     (cache / "cli.pyc").write_bytes(b"generated")
+    (source / "debug.log").write_text("ignored", encoding="utf-8")
     artifacts = tmp_path / "dist"
     artifacts.mkdir()
     _write_wheel(
