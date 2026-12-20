@@ -846,7 +846,10 @@ class ImageAnalyzer:
                 for path in inputs
                 if path not in completed
             )
-            _finish_batch(inputs, outcomes, input_dir, output_dir, options)
+            try:
+                _finish_batch(inputs, outcomes, input_dir, output_dir, options)
+            except OSError as exc:
+                logger.error(f"Failed to write interrupted batch manifest: {exc}")
             raise
 
         return _finish_batch(inputs, outcomes, input_dir, output_dir, options)

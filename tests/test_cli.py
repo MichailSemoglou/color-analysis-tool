@@ -210,6 +210,27 @@ class TestBatchMode:
         manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
         assert manifest["summary"] == {"total": 2, "succeeded": 0, "failed": 0, "skipped": 2}
 
+    def test_batch_interrupt_manifest_failure_exits_130(
+        self, monkeypatch, image_dir, tmp_path, caplog
+    ):
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        def fail_manifest(*args, **kwargs):
+            raise OSError("simulated manifest failure")
+
+        monkeypatch.setattr(ImageAnalyzer, "analyze_image", interrupt)
+        monkeypatch.setattr(
+            "color_analysis_tool.io.manifest.write_batch_manifest",
+            fail_manifest,
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, image_dir, tmp_path / "out")
+
+        assert exc_info.value.code == 130
+        assert "Failed to write interrupted batch manifest" in caplog.text
+        assert "simulated manifest failure" in caplog.text
+
     def test_empty_directory_batch_exits_1(self, monkeypatch, tmp_path):
         input_dir = tmp_path / "empty"
         input_dir.mkdir()
