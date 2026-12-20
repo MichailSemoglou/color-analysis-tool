@@ -1,6 +1,6 @@
 ---
 name: Bug report
-description: Report incorrect behavior in the CLI or Python API
+about: Report incorrect behavior in the CLI or Python API
 title: "[Bug]: "
 labels: [bug]
 assignees: []
