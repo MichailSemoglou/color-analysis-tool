@@ -7,8 +7,8 @@ receive patches.
 
 | Version | Supported |
 | ------- | --------- |
-| 4.0.x   | Yes       |
-| < 4.0   | No        |
+| 4.1.x   | Yes       |
+| < 4.1   | No        |
 
 ## Reporting a Vulnerability
 

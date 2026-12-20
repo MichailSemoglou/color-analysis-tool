@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use this software, please cite it as below."
+message: "Cite version 4.1.0 using concept DOI 10.5281/zenodo.17848058. The previous-version DOI is 10.5281/zenodo.25338875."
 type: software
 title: "Image Color Analysis Tool"
 abstract: "A Python tool for analyzing colors in images, providing detailed information about color distributions, harmonies, and color space conversions (RGB, HEX, CMYK, OKLab, OkLCh). Features include deterministic perceptual palette extraction (k-means++ clustering in OKLab), OkLCh color harmony calculations (complementary, analogous, triadic, tetradic), ICC-based CMYK conversion (FOGRA39), WCAG 2.2 and APCA contrast reporting, single image and batch processing, dominant color detection, flexible output formats (plain text, JSON, and CSS/Design Tokens), design token export compatible with the W3C Design Token Community Group format and Tailwind CSS v4, and support for multiple image formats (PNG, JPG, TIFF, WebP, PSD)."
@@ -9,9 +9,9 @@ authors:
     orcid: "https://orcid.org/0009-0003-3268-5657"
 repository-code: "https://github.com/MichailSemoglou/color-analysis-tool"
 url: "https://github.com/MichailSemoglou/color-analysis-tool"
-doi: "10.5281/zenodo.25338875"
-version: "4.0.0"
-date-released: "2026-12-18"
+doi: "10.5281/zenodo.17848058"
+version: "4.1.0"
+date-released: "2026-12-20"
 license: MIT
 keywords:
   - "color analysis"
@@ -34,7 +34,7 @@ preferred-citation:
       given-names: "Michail"
       orcid: "https://orcid.org/0009-0003-3268-5657"
   repository-code: "https://github.com/MichailSemoglou/color-analysis-tool"
-  doi: "10.5281/zenodo.25338875"
-  version: "4.0.0"
-  date-released: "2026-12-18"
+  doi: "10.5281/zenodo.17848058"
+  version: "4.1.0"
+  date-released: "2026-12-20"
   license: MIT
