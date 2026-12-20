@@ -152,6 +152,7 @@ class TestBatchMode:
         run_cli(monkeypatch, image_dir, out)
         assert (out / "a.png_analysis.txt").exists()
         assert (out / "b.png_analysis.txt").exists()
+        assert (out / "batch-manifest.json").exists()
 
     def test_non_image_files_are_skipped(self, monkeypatch, image_dir, tmp_path):
         out = tmp_path / "out"
@@ -176,12 +177,69 @@ class TestBatchMode:
         assert (out / "ok.png_analysis.txt").exists()
         assert not (out / "corrupt.png_analysis.txt").exists()
 
+    def test_fail_fast_stops_after_first_failure(self, monkeypatch, tmp_path, caplog):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        (input_dir / "a.png").write_bytes(b"not actually an image")
+        for name in ("b.png", "c.png"):
+            Image.new("RGB", (5, 5), color=(0, 255, 0)).save(input_dir / name)
+        out = tmp_path / "out"
+
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli(monkeypatch, input_dir, out, "--fail-fast")
+
+        assert exc_info.value.code == 1
+        assert "2 skipped" in caplog.text
+        assert not (out / "b.png_analysis.txt").exists()
+        assert not (out / "c.png_analysis.txt").exists()
+        manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
+        assert manifest["summary"] == {"total": 3, "succeeded": 0, "failed": 1, "skipped": 2}
+        assert manifest["options"]["fail_fast"] is True
+
+    def test_batch_interrupt_writes_manifest_and_exits_130(self, monkeypatch, image_dir, tmp_path):
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(ImageAnalyzer, "analyze_image", interrupt)
+        out = tmp_path / "out"
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, image_dir, out)
+
+        assert exc_info.value.code == 130
+        manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
+        assert manifest["summary"] == {"total": 2, "succeeded": 0, "failed": 0, "skipped": 2}
+
+    def test_batch_interrupt_manifest_failure_exits_130(
+        self, monkeypatch, image_dir, tmp_path, caplog
+    ):
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        def fail_manifest(*args, **kwargs):
+            raise OSError("simulated manifest failure")
+
+        monkeypatch.setattr(ImageAnalyzer, "analyze_image", interrupt)
+        monkeypatch.setattr(
+            "color_analysis_tool.io.manifest.write_batch_manifest",
+            fail_manifest,
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, image_dir, tmp_path / "out")
+
+        assert exc_info.value.code == 130
+        assert "Failed to write interrupted batch manifest" in caplog.text
+        assert "simulated manifest failure" in caplog.text
+
     def test_empty_directory_batch_exits_1(self, monkeypatch, tmp_path):
         input_dir = tmp_path / "empty"
         input_dir.mkdir()
+        out = tmp_path / "out"
         with pytest.raises(SystemExit) as exc_info:
-            run_cli(monkeypatch, input_dir, tmp_path / "out")
+            run_cli(monkeypatch, input_dir, out)
         assert exc_info.value.code == 1
+        manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
+        assert manifest["summary"] == {"total": 0, "succeeded": 0, "failed": 0, "skipped": 0}
 
 
 # --- error paths and exit codes --------------------------------------------

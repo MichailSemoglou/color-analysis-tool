@@ -3,13 +3,13 @@
 [![CI](https://github.com/MichailSemoglou/color-analysis-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/MichailSemoglou/color-analysis-tool/actions/workflows/ci.yml)
 [![PyPI version](https://badge.fury.io/py/color-analysis-tool.svg)](https://badge.fury.io/py/color-analysis-tool)
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/color-analysis-tool?period=total&units=INTERNATIONAL_SYSTEM&left_color=GREY&right_color=BLUE&left_text=downloads)](https://pepy.tech/projects/color-analysis-tool)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17848058.svg)](https://doi.org/10.5281/zenodo.17848058)
+[![Concept DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17848058.svg)](https://doi.org/10.5281/zenodo.17848058)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 A command-line tool and Python library for color-managed palette extraction, perceptual color difference, and accessibility contrast. Palette extraction runs deterministic k-means++ in OKLab (Ottosson 2020). Near-duplicate merging and distance queries default to CIEDE2000 (Sharma, Wu, and Dalal 2005), and the library distance API also accepts CAM16-UCS (Li et al. 2017). Built for computational color research, it reports WCAG 2.2 contrast and experimental APCA Lc values, and `color-analysis --verify-sources` reruns the published reference checks.
 
-v4.0.0 · released December 2026 · MIT
+v4.1.0 · released December 2026 · MIT
 
 ## Quickstart
 
@@ -41,7 +41,7 @@ color-analysis-tool is a research instrument for computational color science. CI
 - **Color Sorting Options**: `frequency` sorts by weight, `hue` by OkLCh hue, `saturation` by OkLCh chroma, and `brightness` by OkLCh lightness
 - **Automatic Palette Sizing**: Bounded palettes out of the box: high-color images are reduced to 32 colors automatically; use `--colors N` for explicit control or `--colors 0` to disable
 - **Dominant Color Detection**: Automatically identify the most prominent color
-- **Batch Processing**: Analyze multiple images recursively in directories, mirroring subdirectory structure; returns a `BatchResult` summary with failed paths
+- **Batch Processing**: Analyze multiple images recursively with structured per-file outcomes, failure reasons, optional fail-fast behavior, and a schema-versioned JSON run manifest
 - **Flexible Output**: Generate reports as plain text, structured JSON, or design-ready CSS tokens; the Python API also returns a pandas DataFrame
 - **Design Token Export**: Output CSS custom properties (HEX and OkLCh), W3C Design Tokens JSON, and Tailwind CSS v4 `@theme` with `--format css`
 - **Format Support**: Works with PNG, JPG, TIFF, WebP, and PSD files
@@ -81,7 +81,7 @@ python -m venv venv
 source venv/bin/activate  # On Windows, use: venv\Scripts\activate
 ```
 
-3. Install the package:
+3. Install the package. This step is required because the `src/` layout does not expose the package directly from the checkout:
 
 ```bash
 # For regular use
@@ -96,8 +96,8 @@ pip install -e ".[dev]"
 The Dockerfile uses Python 3.13 and the resolved runtime versions in `requirements.lock`.
 
 ```bash
-docker build -t color-analysis-tool:4.0.0 .
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:4.0.0 /data/photo.jpg /data/output --format json
+docker build -t color-analysis-tool:4.1.0 .
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" color-analysis-tool:4.1.0 /data/photo.jpg /data/output --format json
 ```
 
 The mount makes the current directory available as `/data`; input and output paths in the command refer to that mount.
@@ -121,6 +121,9 @@ color-analysis path/to/image.jpg output/directory
 
 # Process all images in a directory
 color-analysis path/to/image/directory output/directory
+
+# Stop after the first failed image and mark remaining supported images as skipped
+color-analysis path/to/image/directory output/directory --fail-fast
 
 # Enable verbose logging
 color-analysis path/to/image.jpg output/directory -v
@@ -187,12 +190,10 @@ analyzer.save_analysis('output/directory', photo_info, output_format='json')
 # Export design tokens (writes _tokens.css, _tokens.json, _tailwind.css)
 analyzer.save_analysis('output/directory', scan_info, output_format='css')
 
-# Return the palette as a pandas DataFrame (requires the pandas extra, writes no files)
-palette_df = analyzer.save_analysis('output/directory', scan_info, output_format='dataframe')
-
 # Process multiple images recursively; returns a BatchResult summary
 result = analyzer.batch_process('input/directory', 'output/directory', sort_by='frequency')
-print(f"Wrote {result.succeeded} of {result.total} reports; failed: {result.failed}")
+print(f"Wrote {result.succeeded} of {result.total} reports; failed: {result.failed}; skipped: {result.skipped}")
+print(f"Manifest: {result.manifest_path}")
 
 # Batch with palette reduction and JSON output
 analyzer.batch_process('input/directory', 'output/directory', max_colors=64, output_format='json')
@@ -214,7 +215,11 @@ print(palette_df.attrs['input_profile'])
 print(palette_df.attrs['run_configuration']['distance_metric'])
 ```
 
-Harmonies are variable-length lists and remain on `ColorInfo.harmonies` rather than the tabular schema. `batch_process` accepts the file-based formats only (`txt`, `json`, and `css`). It validates its options and the input directory before processing, continues past per-file failures, and returns a `BatchResult` listing failed paths. The CLI exits with status 1 when any batch file fails or no supported images are found.
+Harmonies are variable-length lists and remain on `ColorInfo.harmonies` rather than the tabular schema. `batch_process` accepts the file-based formats only (`txt`, `json`, and `css`). It validates its options and the input directory before processing, then continues past per-file failures by default. `BatchResult` carries `total`, `succeeded`, `failed`, and `skipped` counts plus an `outcomes` record for every supported input. Each outcome contains a path, a status (`succeeded`, `failed`, or `skipped`), and a failure reason or skip cause. The `failed` field remains a tuple of failed paths. Unsupported files are excluded from the batch input list.
+
+Empty batches, batches with per-file failures, and interrupted batches write `batch-manifest.json` in the output directory. Invalid options, invalid input directories, and invalid explicit input profiles abort without writing a manifest. The manifest records the tool version, effective options, relative input paths, summary counts, and per-input outcomes. Each successful outcome also lists every output’s relative path and SHA-256 checksum, allowing output bytes to be verified after a batch. Its packaged Draft 2020-12 schema is `color_analysis_tool/schemas/batch-manifest-v1.json`. Pass `fail_fast=True` or `--fail-fast` to stop after the first failure; remaining supported inputs count as skipped, so `total = succeeded + len(failed) + skipped`. An interrupt marks uncompleted inputs as skipped before the CLI exits with status 130. Any batch failure, or a batch with no supported images, exits with status 1.
+
+Multi-file token exports roll back as a bundle when any replacement fails. Newly created files are removed, while overwritten files are restored with their original bytes and permissions. This applies to the CSS custom-properties, W3C Design Token, and Tailwind files produced by `output_format='css'`.
 
 #### Working with Analysis Results
 
@@ -318,7 +323,7 @@ Color #2:
 ```json
 {
   "schema_version": "2.0",
-  "software_version": "4.0.0",
+  "software_version": "4.1.0",
   "filename": "example.png",
   "dimensions": { "width": 100, "height": 100 },
   "format": "PNG",
@@ -509,7 +514,7 @@ Contributions are welcome, including feature suggestions, bug reports, test case
 
 ## Citation
 
-If you use this software in your research, please cite it using the metadata in [CITATION.cff](CITATION.cff). The algorithmic sources cited throughout the codebase are listed in [REFERENCES.md](REFERENCES.md).
+If you use this software in your research, please cite it using the metadata in [CITATION.cff](CITATION.cff). Use the [concept DOI](https://doi.org/10.5281/zenodo.17848058) for version 4.1.0; a version-specific DOI can be added after Zenodo registers the 4.1.0 archive. The previous-version relation in `.zenodo.json` refers to the [v4.0.0 DOI](https://doi.org/10.5281/zenodo.25338875). The algorithmic sources cited throughout the codebase are listed in [REFERENCES.md](REFERENCES.md).
 
 ### BibTeX
 
@@ -517,10 +522,10 @@ If you use this software in your research, please cite it using the metadata in 
 @software{semoglou_color_analysis_tool,
   author       = {Semoglou, Michail},
   title        = {Color Analysis Tool},
-  version      = {4.0.0},
+  version      = {4.1.0},
   year         = {2026},
   url          = {https://github.com/MichailSemoglou/color-analysis-tool},
-  doi          = {10.5281/zenodo.25338875}
+  doi          = {10.5281/zenodo.17848058}
 }
 ```
 

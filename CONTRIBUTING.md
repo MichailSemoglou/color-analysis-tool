@@ -3,7 +3,8 @@
 Contributions are welcome, whether or not you write code. Feature
 suggestions, bug reports, reproducible examples, test images with clear
 provenance, standards references, and documentation corrections are useful
-contributions.
+contributions. Participation is governed by the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Suggesting Changes
 
@@ -37,23 +38,28 @@ there.
    ```bash
    python -m venv venv
    source venv/bin/activate  # On Windows: venv\Scripts\activate
+   python -m pip install --upgrade pip setuptools
    pip install -e ".[dev]"
    ```
 
 3. Run the checks CI enforces before committing:
 
    ```bash
-   pytest                                               # tests with coverage
-   flake8 color_analysis_tool/ --max-line-length=120    # lint
-   ruff check color_analysis_tool/                      # docstring lint
-   mypy color_analysis_tool/                            # type check
-   isort --check color_analysis_tool/ tests/            # import order
-   pip-audit                                            # dependency audit
+   python scripts/check.py
    ```
+
+The gate runs Ruff lint and formatting, mypy, codespell, tests with branch
+coverage, distribution builds and content checks, Twine metadata validation,
+and `pip-audit`. Build artifacts go to a temporary directory that is removed
+after the run. Append `lint`, `format`, `mypy`, `codespell`, `test`, `dist`,
+or `audit` to run one step, or use `python scripts/check.py --help` to list
+these names.
 
 The test suite builds synthetic in-memory images, so no fixture files are
 needed. New behavior needs new tests, and CI fails below 100% coverage.
-Doctests in package docstrings run as part of the test suite.
+Doctests, README CLI examples, and README Python examples run as part of the
+test suite. Clean-install CI legs cover the base and pandas extras, while the
+Docker smoke job covers the container example.
 
 ## Documentation Style
 

@@ -7,6 +7,8 @@ on:
     branches: ["main"]
   release:
     types: [published]
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       publish:
@@ -19,13 +21,21 @@ permissions:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }}, ${{ matrix.extras }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        extras: [dev]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+            extras: base
+          - os: ubuntu-latest
+            python-version: "3.11"
+            extras: pandas
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -37,22 +47,61 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install dependencies
+      - name: Upgrade pip and setuptools
         run: |
           python -m pip install --upgrade pip
           python -m pip install --upgrade setuptools
-          python -m pip install -e ".[dev]"
 
-      - name: Audit dependencies for vulnerabilities
-        run: pip-audit
+      - name: Install development dependencies
+        if: matrix.extras == 'dev'
+        run: python -m pip install -e ".[dev]"
 
-      - name: Lint with flake8
-        run: flake8 color_analysis_tool/ --max-line-length=120
+      - name: Install base package and test dependencies
+        if: matrix.extras == 'base'
+        run: |
+          python -m pip install .
+          python -m pip install pytest pytest-cov jsonschema
 
-      - name: Lint docstrings with ruff
-        run: ruff check color_analysis_tool/
+      - name: Install pandas extra and test dependencies
+        if: matrix.extras == 'pandas'
+        run: |
+          python -m pip install ".[pandas]"
+          python -m pip install pytest pytest-cov jsonschema
 
-      - name: Run tests
+      - name: Ruff lint
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py lint
+
+      - name: Ruff format
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py format
+
+      - name: Mypy
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py mypy
+
+      - name: Codespell
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py codespell
+
+      - name: Run development tests
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py test
+
+      - name: Build and validate distributions
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py dist
+
+      - name: Audit dependencies
+        if: matrix.extras == 'dev'
+        run: python scripts/check.py audit
+
+      - name: Run base-install tests
+        if: matrix.extras == 'base'
+        run: pytest -v --no-cov
+
+      - name: Run pandas-extra tests
+        if: matrix.extras == 'pandas'
         run: pytest -v
 
       - name: Run CLI smoke test

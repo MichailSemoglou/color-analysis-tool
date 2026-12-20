@@ -78,5 +78,5 @@ docstrings, and documentation of this project.
   reports for research comparison; it is not a WCAG 2.2 conformance
   criterion and must not be cited as one.
 - The ISO Coated v2 (ECI) profile is bundled in this repository;
-  `color_analysis_tool/profiles/README.md` carries its provenance,
+  `src/color_analysis_tool/profiles/README.md` carries its provenance,
   license note, and checksum.

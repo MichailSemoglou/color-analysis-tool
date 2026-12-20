@@ -201,3 +201,14 @@ data under `$extensions["com.color-analysis-tool"]`.
 
 APCA values are experimental and are not a WCAG conformance criterion;
 do not cite them as conformance results.
+
+
+## Legacy compatibility modules
+
+The `color_analysis_tool.clustering` and `color_analysis_tool.exporters`
+modules are deprecated compatibility shims. They remain available during the
+4.x series and are scheduled for removal in 5.0. Use
+`color_analysis_tool.extractors` for clustering APIs and
+`color_analysis_tool.io` for output APIs. Their `__all__` lists contain public
+names only; explicit imports of private helpers remain outside the supported
+public API.

@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MichailSemoglou/color-analysis-tool/main/src/color_analysis_tool/schemas/batch-manifest-v1.json",
+  "title": "Color Analysis Tool batch run manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "software_version",
+    "input_directory",
+    "output_directory",
+    "options",
+    "summary",
+    "inputs",
+    "outcomes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "software_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "input_directory": {
+      "type": "string"
+    },
+    "output_directory": {
+      "type": "string"
+    },
+    "options": {
+      "$ref": "#/$defs/options"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "inputs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      }
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/outcome"
+      }
+    }
+  },
+  "$defs": {
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sort_by",
+        "max_colors",
+        "output_format",
+        "extractor",
+        "harmony_engine",
+        "cmyk_profile",
+        "cmyk_method",
+        "input_profile",
+        "fail_fast"
+      ],
+      "properties": {
+        "sort_by": {
+          "enum": ["frequency", "hue", "saturation", "brightness"]
+        },
+        "max_colors": {
+          "oneOf": [
+            {
+              "const": "auto"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 256
+            }
+          ]
+        },
+        "output_format": {
+          "enum": ["txt", "json", "css"]
+        },
+        "extractor": {
+          "enum": ["perceptual", "legacy"]
+        },
+        "harmony_engine": {
+          "enum": ["oklch", "hsv_legacy"]
+        },
+        "cmyk_profile": {
+          "type": ["string", "null"]
+        },
+        "cmyk_method": {
+          "enum": ["icc", "device_naive"]
+        },
+        "input_profile": {
+          "type": ["string", "null"]
+        },
+        "fail_fast": {
+          "type": "boolean"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "succeeded", "failed", "skipped"],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "succeeded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "status", "reason", "outputs"],
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "status": {
+          "enum": ["succeeded", "failed", "skipped"]
+        },
+        "reason": {
+          "type": ["string", "null"]
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/outputChecksum"
+          }
+        }
+      }
+    },
+    "outputChecksum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output", "sha256"],
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

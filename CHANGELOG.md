@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0] - 2026-12-20
+
+### Added
+
+- Batch runs return per-input outcomes with failure reasons and skipped counts, write a schema-versioned `batch-manifest.json` with tool version, options, inputs, and outcomes, and preserve interrupted-run manifests
+- The CLI and Python API accept `--fail-fast` and `fail_fast=True`, respectively, stopping after the first batch failure and marking remaining supported inputs as skipped
+- Successful batch outcomes record every output file’s relative path and SHA-256 checksum in the run manifest
+
+### Changed
+
+- The `color_analysis_tool.clustering` and `color_analysis_tool.exporters` compatibility modules are deprecated for removal in 5.0, and private helper names no longer appear in public `__all__` lists
+
+### Fixed
+
+- Clarify palette-reduction CLI help text
+- Multi-file token exports restore overwritten files and remove newly created files when any replacement fails, preventing mixed output bundles
+- Source checkouts without installed package metadata read the project version from `pyproject.toml` instead of recording `unknown`
+
 ## [4.0.0] - 2026-12-18
 
 ### Added
@@ -290,6 +308,8 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
+[Unreleased]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.4.0...v4.0.0
 [3.4.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.2.0...v3.3.0

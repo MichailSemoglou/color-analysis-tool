@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "color-analysis-tool"
-version = "4.0.0"
+version = "4.1.0"
 description = "Deterministic, color-managed color analysis for computational color research"
 readme = "README.md"
 license = "MIT"
@@ -62,13 +62,12 @@ pandas = [
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
-    "black>=26.10.1",
-    "isort>=5.12.0",
-    "flake8>=6.0.0",
     "jsonschema>=4.23.0",
     "pandas>=2.0.0",
+    "pandas-stubs>=2.0.0",
     "mypy>=1.0.0",
     "ruff>=0.6.0",
+    "codespell>=2.4.1",
     "build>=0.10.0",
     "twine>=7.0.0",
     "pip-audit>=2.0.0"
@@ -86,52 +85,80 @@ color-analysis = "color_analysis_tool.cli:main"
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "/color_analysis_tool",
+    "/src/color_analysis_tool",
+    "/tests",
+    "/scripts",
+    "/.github/workflows",
+    "/.github/ISSUE_TEMPLATE",
+    "/.github/dependabot.yml",
+    "/.github/pull_request_template.md",
     "/LICENSE",
     "/README.md",
+    "/CONTRIBUTING.md",
+    "/CODE_OF_CONDUCT.md",
+    "/SECURITY.md",
     "/CHANGELOG.md",
     "/MIGRATION.md",
     "/REFERENCES.md",
     "/CITATION.cff",
+    "/.zenodo.json",
     "/Dockerfile",
     "/requirements.lock"
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["color_analysis_tool"]
-exclude = ["research/"]
+packages = ["src/color_analysis_tool"]
 
-[tool.black]
+[tool.ruff]
 line-length = 100
-target-version = ['py311', 'py312', 'py313', 'py314']
+target-version = "py311"
 
-[tool.isort]
-profile = "black"
-line_length = 100
+[tool.ruff.lint]
+select = ["C90", "D", "E", "F", "I", "UP", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
-ignore_missing_imports = true
+warn_unused_ignores = true
 follow_imports_for_stubs = true
 disallow_untyped_defs = true
+disallow_any_unimported = true
+no_implicit_optional = true
 
-# pandas is optional; its numpy stubs use syntax newer than the Python 3.11
-# mypy target, so skip their imports and check the package itself
 [[tool.mypy.overrides]]
-module = ["numpy", "numpy.*", "pandas", "pandas.*"]
+module = ["PIL", "PIL.*", "tqdm"]
+ignore_missing_imports = true
+
+# NumPy stubs use type statements, which require a Python 3.12 mypy target.
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
 follow_imports = "skip"
 
-[tool.ruff.lint]
-# Docstring linting only, matching the house convention (Args/Returns/Raises)
-select = ["D"]
-
-[tool.ruff.lint.pydocstyle]
-convention = "google"
+[tool.codespell]
+ignore-words-list = "unparseable"
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "color_analysis_tool"]
+testpaths = ["tests", "src/color_analysis_tool"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
-addopts = "--doctest-modules --cov=color_analysis_tool --cov-branch --cov-report=term-missing --cov-fail-under=100"
+addopts = "--import-mode=importlib --doctest-modules --durations=10 --cov --cov-report=term-missing"
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["color_analysis_tool"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
