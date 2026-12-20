@@ -58,8 +58,12 @@ def _codespell() -> None:
 def main() -> None:
     """Run selected checks, or the full gate when no checks are named."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checks", nargs="*", choices=CHECK_NAMES)
+    parser.add_argument("checks", nargs="*")
     args = parser.parse_args()
+    unknown = [check for check in args.checks if check not in CHECK_NAMES]
+    if unknown:
+        choices = ", ".join(repr(name) for name in CHECK_NAMES)
+        parser.error(f"invalid choice: {unknown[0]!r} (choose from {choices})")
     commands = {
         "lint": (sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"),
         "format": (sys.executable, "-m", "ruff", "format", "--check", "src", "tests", "scripts"),
