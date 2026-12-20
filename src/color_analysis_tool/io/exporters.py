@@ -19,7 +19,7 @@ import secrets
 import stat
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from .._version import __version__
 from ..color_spaces import (
@@ -146,6 +146,7 @@ def validate_sort_by(sort_by: object) -> str:
 
 
 _STAGING_PREFIX = ".color-analysis-"
+_RECOVERY_PREFIX = ".color-analysis-recovery-"
 _STAGING_SUFFIX = ".tmp"
 
 
@@ -187,26 +188,43 @@ def _create_staging_file(directory: Path, mode: int) -> tuple[int, str]:
         return fd, str(path)
 
 
-def _restore_original(target: Path, content: bytes | None, mode: int | None) -> None:
-    """Restore one original target or remove a new target during rollback.
+def _create_recovery_link(target: Path) -> str:
+    """Create a hard-linked recovery copy without reading the target."""
+    while True:
+        name = f"{_RECOVERY_PREFIX}{secrets.token_hex(8)}{_STAGING_SUFFIX}"
+        path = target.parent / name
+        try:
+            os.link(target, path)
+        except FileExistsError:
+            continue
+        return str(path)
 
-    Args:
-        target: Destination path to restore.
-        content: Original bytes, or None when the target did not exist.
-        mode: Original permission bits, when the target existed.
-    """
-    if content is None:
+
+def _restore_original(target: Path, recovery_path: str | None) -> None:
+    """Restore one original target or remove a new target during rollback."""
+    if recovery_path is None:
         target.unlink(missing_ok=True)
         return
-    existing_mode = cast(int, mode)
-    fd, tmp_name = _create_staging_file(target.parent, existing_mode)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-        os.chmod(tmp_name, existing_mode)
-        os.replace(tmp_name, target)
-    finally:
-        Path(tmp_name).unlink(missing_ok=True)
+    os.replace(recovery_path, target)
+
+
+def _rollback_replaced(replaced: list[Path], recovery_files: dict[Path, str | None]) -> set[str]:
+    """Attempt every rollback and preserve recovery copies for failures."""
+    preserved_recovery: set[str] = set()
+    recovery_failures: list[tuple[Path, str | None, BaseException]] = []
+    for target in reversed(replaced):
+        recovery_path = recovery_files[target]
+        try:
+            _restore_original(target, recovery_path)
+        except BaseException as restore_error:
+            recovery_failures.append((target, recovery_path, restore_error))
+            if recovery_path is not None:
+                preserved_recovery.add(recovery_path)
+    for target, recovery_path, failure in recovery_failures:
+        logger.error(f"Rollback failed for {target}: {failure}")
+        if recovery_path is not None:
+            logger.error(f"Recovery copy preserved at {recovery_path}")
+    return preserved_recovery
 
 
 def _write_texts_atomic(files: list[tuple[Path, str]]) -> dict[Path, str]:
@@ -214,8 +232,9 @@ def _write_texts_atomic(files: list[tuple[Path, str]]) -> dict[Path, str]:
 
     Existing destinations keep their permission bits during staging and
     after replacement, so a private report is never staged with broader
-    access; new files respect the process umask. Original bytes are retained
-    so replaced targets can be restored if a later replacement fails.
+    access; new files respect the process umask. Hard-linked recovery copies
+    avoid requiring read access to existing reports. Failed restorations
+    leave their recovery copies in place and are logged.
 
     Args:
         files: Pairs of destination path and text content.
@@ -224,12 +243,13 @@ def _write_texts_atomic(files: list[tuple[Path, str]]) -> dict[Path, str]:
         SHA-256 hex digests of the UTF-8 bytes written, keyed by destination.
 
     Raises:
-        OSError: If staging, replacement, or rollback fails.
+        OSError: If staging, recovery-link creation, or replacement fails.
     """
     staged: list[tuple[str, Path]] = []
     modes: dict[Path, int | None] = {}
-    originals: dict[Path, bytes | None] = {}
+    recovery_files: dict[Path, str | None] = {}
     replaced: list[Path] = []
+    preserved_recovery: set[str] = set()
     checksums: dict[Path, str] = {}
     try:
         for target, content in files:
@@ -243,17 +263,21 @@ def _write_texts_atomic(files: list[tuple[Path, str]]) -> dict[Path, str]:
                 os.chmod(tmp_name, mode)
             checksums[target] = hashlib.sha256(content.encode("utf-8")).hexdigest()
         for _tmp_name, target in staged:
-            originals[target] = target.read_bytes() if modes[target] is not None else None
+            recovery_files[target] = (
+                _create_recovery_link(target) if modes[target] is not None else None
+            )
         for tmp_name, target in staged:
             os.replace(tmp_name, target)
             replaced.append(target)
     except BaseException:
-        for target in reversed(replaced):
-            _restore_original(target, originals[target], modes[target])
+        preserved_recovery = _rollback_replaced(replaced, recovery_files)
         raise
     finally:
         for tmp_name, _target in staged:
             Path(tmp_name).unlink(missing_ok=True)
+        for recovery_path in recovery_files.values():
+            if recovery_path is not None and recovery_path not in preserved_recovery:
+                Path(recovery_path).unlink(missing_ok=True)
     return checksums
 
 

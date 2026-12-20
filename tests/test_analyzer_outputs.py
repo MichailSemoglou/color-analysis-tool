@@ -6,6 +6,7 @@ import stat
 import sys
 from dataclasses import replace
 from importlib import resources
+from pathlib import Path
 
 import jsonschema
 import pytest
@@ -535,6 +536,88 @@ class TestAtomicWrites:
         assert stat.S_IMODE(report.stat().st_mode) == 0o640
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
+    def test_replace_does_not_require_read_permission(self, tmp_path):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / "write-only.txt"
+        target.write_text("previous contents", encoding="utf-8")
+        target.chmod(0o200)
+
+        exporters._write_texts_atomic([(target, "replacement contents")])
+
+        assert stat.S_IMODE(target.stat().st_mode) == 0o200
+        target.chmod(0o600)
+        assert target.read_text(encoding="utf-8") == "replacement contents"
+        assert not any(path.suffix == ".tmp" for path in tmp_path.iterdir())
+
+    def test_rollback_failure_preserves_recovery_and_initial_error(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        from color_analysis_tool.io import exporters
+
+        targets = [tmp_path / name for name in ("a.txt", "b.txt", "c.txt")]
+        for target in targets:
+            target.write_text(f"original {target.name}", encoding="utf-8")
+        real_replace = exporters.os.replace
+        failing_replacement = targets[2]
+        failing_restoration = targets[1]
+
+        def failing_replace(src, dst):
+            if dst == failing_replacement:
+                raise OSError("initial replace failure")
+            if dst == failing_restoration and Path(src).name.startswith(exporters._RECOVERY_PREFIX):
+                raise OSError("simulated recovery failure")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(exporters.os, "replace", failing_replace)
+        with pytest.raises(OSError, match="initial replace failure"):
+            exporters._write_texts_atomic(
+                [(target, f"replacement {target.name}") for target in targets]
+            )
+
+        recovery = list(tmp_path.glob(f"{exporters._RECOVERY_PREFIX}*.tmp"))
+        assert len(recovery) == 1
+        assert recovery[0].read_text(encoding="utf-8") == "original b.txt"
+        assert targets[0].read_text(encoding="utf-8") == "original a.txt"
+        assert targets[1].read_text(encoding="utf-8") == "replacement b.txt"
+        assert targets[2].read_text(encoding="utf-8") == "original c.txt"
+        assert str(recovery[0]) in caplog.text
+        assert "simulated recovery failure" in caplog.text
+        recovery[0].unlink()
+
+    def test_recovery_link_retries_on_existing_temp_file(self, tmp_path, monkeypatch):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / "report.txt"
+        target.write_text("original", encoding="utf-8")
+        candidates = iter(("collision", "unique"))
+        monkeypatch.setattr(exporters.secrets, "token_hex", lambda _n: next(candidates))
+        collision = tmp_path / f"{exporters._RECOVERY_PREFIX}collision{exporters._STAGING_SUFFIX}"
+        collision.write_text("existing", encoding="utf-8")
+
+        recovery = exporters._create_recovery_link(target)
+
+        expected = tmp_path / f"{exporters._RECOVERY_PREFIX}unique{exporters._STAGING_SUFFIX}"
+        assert recovery == str(expected)
+        assert expected.read_text(encoding="utf-8") == "original"
+        expected.unlink()
+
+    def test_rollback_reports_new_file_cleanup_failure(self, tmp_path, monkeypatch, caplog):
+        from color_analysis_tool.io import exporters
+
+        target = tmp_path / "new.txt"
+
+        def fail_restore(_target, _recovery_path):
+            raise OSError("simulated cleanup failure")
+
+        monkeypatch.setattr(exporters, "_restore_original", fail_restore)
+        preserved = exporters._rollback_replaced([target], {target: None})
+
+        assert preserved == set()
+        assert str(target) in caplog.text
+        assert "simulated cleanup failure" in caplog.text
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits differ on Windows")
     def test_existing_report_stages_with_destination_mode(
         self, analyzer, red_image, tmp_path, monkeypatch
     ):
@@ -601,7 +684,15 @@ class TestAtomicWrites:
             "red.png_tokens.json",
             "red.png_tailwind.css",
         )
-        expected = {name: (tmp_path / name).read_bytes() for name in names}
+        expected = {}
+        modes = {}
+        for index, name in enumerate(names):
+            path = tmp_path / name
+            expected[name] = f"previous {name}\n".encode()
+            path.write_bytes(expected[name])
+            modes[name] = (0o600, 0o640, 0o604)[index]
+            if os.name != "nt":
+                path.chmod(modes[name])
 
         real_replace = os.replace
         failing_target = tmp_path / "red.png_tokens.json"
@@ -617,6 +708,8 @@ class TestAtomicWrites:
 
         for name in names:
             assert (tmp_path / name).read_bytes() == expected[name]
+            if os.name != "nt":
+                assert stat.S_IMODE((tmp_path / name).stat().st_mode) == modes[name]
         assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
 
     def test_css_staging_failure_preserves_existing_files(
@@ -674,8 +767,8 @@ class TestAtomicWrites:
         monkeypatch.setattr(exporters.os, "replace", recording_replace)
         analyzer.save_analysis(tmp_path, info, output_format="css")
 
-        # All three temp files exist and no target changed before the first rename
-        assert len(observed["temp_files"]) == 3
+        # Three staged outputs and three recovery links exist before replacement
+        assert len(observed["temp_files"]) == 6
         assert observed["targets"] == {name: f"previous {name}" for name in names}
         assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
         assert (tmp_path / "red.png_tokens.css").read_text().startswith("/* Color palette")
