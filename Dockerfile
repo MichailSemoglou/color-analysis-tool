@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml README.md requirements.lock ./
-COPY color_analysis_tool ./color_analysis_tool
+COPY src/color_analysis_tool ./src/color_analysis_tool
 
 RUN pip install --no-cache-dir -r requirements.lock \
     && pip install --no-cache-dir --no-deps . \

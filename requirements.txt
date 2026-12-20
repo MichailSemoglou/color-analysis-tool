@@ -1,6 +1,4 @@
-# Core dependencies
-Pillow>=13.0.0
-tqdm>=4.65.0
+# Install the base package using dependency declarations in pyproject.toml.
+-e .
 
-# Development dependencies (install with: pip install -r requirements-dev.txt)
-# Or use: pip install -e ".[dev]"
+# For development, use: pip install -r requirements-dev.txt
