@@ -88,7 +88,8 @@ first.
 
 Before a release, refresh `requirements.lock` from a clean runtime installation
 and test the Docker workflow. After Zenodo registers the release archive, update
-`CITATION.cff` and the README BibTeX example with the version-specific DOI.
+`CITATION.cff`, the README citation text, and the BibTeX example with the
+version-specific DOI.
 
 ## Reporting Bugs and Security Issues
 

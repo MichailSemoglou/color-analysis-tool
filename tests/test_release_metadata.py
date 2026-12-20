@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONCEPT_DOI = "10.5281/zenodo.17848058"
+VERSION_DOI = "10.5281/zenodo.25454412"
 PREVIOUS_VERSION_DOI = "10.5281/zenodo.25338875"
 
 
@@ -39,12 +40,18 @@ def test_doi_roles_are_explicit_and_consistent():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     zenodo = json.loads((ROOT / ".zenodo.json").read_text(encoding="utf-8"))
 
-    assert re.findall(r'(?m)^\s*doi: "([^"]+)"$', citation) == [CONCEPT_DOI, CONCEPT_DOI]
-    assert f"Cite version {zenodo['version']} using concept DOI {CONCEPT_DOI}" in citation
+    assert re.findall(r'(?m)^\s*doi: "([^"]+)"$', citation) == [VERSION_DOI, VERSION_DOI]
+    assert f"Cite version {zenodo['version']} using version-specific DOI {VERSION_DOI}" in citation
+    assert f"The concept DOI is {CONCEPT_DOI}" in citation
     assert f"previous-version DOI is {PREVIOUS_VERSION_DOI}" in citation
-    assert f"version {zenodo['version']}" in readme
-    assert "concept DOI" in readme
-    assert CONCEPT_DOI in readme
+    assert (
+        f"[![Concept DOI](https://zenodo.org/badge/DOI/{CONCEPT_DOI}.svg)]"
+        f"(https://doi.org/{CONCEPT_DOI})" in readme
+    )
+    assert f"badge/DOI/{VERSION_DOI}" not in readme
+    assert f"Use the [v{zenodo['version']} DOI](https://doi.org/{VERSION_DOI})" in readme
+    assert f"[concept DOI](https://doi.org/{CONCEPT_DOI}) links to all versions" in readme
+    assert f"doi          = {{{VERSION_DOI}}}" in readme
     assert PREVIOUS_VERSION_DOI in readme
     assert "previous-version relation" in readme
     previous = [
@@ -53,4 +60,4 @@ def test_doi_roles_are_explicit_and_consistent():
         if item["relation"] == "isNewVersionOf"
     ]
     assert previous == [f"https://doi.org/{PREVIOUS_VERSION_DOI}"]
-    assert CONCEPT_DOI != PREVIOUS_VERSION_DOI
+    assert len({CONCEPT_DOI, VERSION_DOI, PREVIOUS_VERSION_DOI}) == 3

@@ -514,7 +514,7 @@ Contributions are welcome, including feature suggestions, bug reports, test case
 
 ## Citation
 
-If you use this software in your research, please cite it using the metadata in [CITATION.cff](CITATION.cff). Use the [concept DOI](https://doi.org/10.5281/zenodo.17848058) for version 4.1.0; a version-specific DOI can be added after Zenodo registers the 4.1.0 archive. The previous-version relation in `.zenodo.json` refers to the [v4.0.0 DOI](https://doi.org/10.5281/zenodo.25338875). The algorithmic sources cited throughout the codebase are listed in [REFERENCES.md](REFERENCES.md).
+If you use this software in your research, please cite it using the metadata in [CITATION.cff](CITATION.cff). Use the [v4.1.0 DOI](https://doi.org/10.5281/zenodo.25454412) for version 4.1.0; the [concept DOI](https://doi.org/10.5281/zenodo.17848058) links to all versions. The previous-version relation in `.zenodo.json` refers to the [v4.0.0 DOI](https://doi.org/10.5281/zenodo.25338875). The algorithmic sources cited throughout the codebase are listed in [REFERENCES.md](REFERENCES.md).
 
 ### BibTeX
 
@@ -525,7 +525,7 @@ If you use this software in your research, please cite it using the metadata in 
   version      = {4.1.0},
   year         = {2026},
   url          = {https://github.com/MichailSemoglou/color-analysis-tool},
-  doi          = {10.5281/zenodo.17848058}
+  doi          = {10.5281/zenodo.25454412}
 }
 ```
 
