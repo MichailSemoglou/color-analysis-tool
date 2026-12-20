@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Iterable
 from functools import lru_cache
 from importlib import resources as importlib_resources
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple, Union, cast
+from typing import cast
 
 from PIL import Image
 
@@ -22,7 +23,7 @@ from ..provenance import ProfileRecord, clean_profile_name, sha256_hex
 from . import core as color_spaces
 from .core import RGB, _validate_rgb
 
-CMYK = Tuple[int, int, int, int]
+CMYK = tuple[int, int, int, int]
 
 # Bundled ICC profile for the default sRGB -> CMYK conversion (FOGRA39,
 # ISO Coated v2 by the European Color Initiative); loaded lazily from
@@ -53,7 +54,7 @@ def _bundled_cmyk_profile_sha256() -> str:
     return sha256_hex(_bundled_cmyk_profile_bytes())
 
 
-def _read_profile_bytes(profile: Union[str, Path]) -> bytes:
+def _read_profile_bytes(profile: str | Path) -> bytes:
     """Read an explicit ICC profile, wrapping filesystem errors.
 
     Args:
@@ -72,8 +73,8 @@ def _read_profile_bytes(profile: Union[str, Path]) -> bytes:
 
 
 def _resolve_icc_profile(
-    profile: Optional[Union[str, Path]],
-) -> Tuple[ProfileRecord, bytes]:
+    profile: str | Path | None,
+) -> tuple[ProfileRecord, bytes]:
     """Return the provenance record and bytes of an ICC CMYK profile.
 
     Args:
@@ -101,7 +102,7 @@ def _resolve_icc_profile(
 
 def cmyk_profile_record(
     method: str = "icc",
-    profile: Optional[Union[str, Path]] = None,
+    profile: str | Path | None = None,
 ) -> ProfileRecord:
     """Return the provenance record for a CMYK conversion configuration.
 
@@ -191,7 +192,7 @@ class ColorConverter:
         g: int,
         b: int,
         method: str = "icc",
-        profile: Optional[Union[str, Path]] = None,
+        profile: str | Path | None = None,
     ) -> CMYK:
         """Convert RGB color to CMYK.
 
@@ -225,8 +226,8 @@ class ColorConverter:
     def rgb_to_cmyk_batch(
         colors: Iterable[RGB],
         method: str = "icc",
-        profile: Optional[Union[str, Path]] = None,
-    ) -> List[CMYK]:
+        profile: str | Path | None = None,
+    ) -> list[CMYK]:
         """Convert multiple RGB colors to CMYK in a single pass.
 
         Batching applies the ICC profile transform once for the whole list
@@ -255,10 +256,10 @@ class ColorConverter:
 
     @staticmethod
     def _rgb_to_cmyk_icc(
-        rgbs: List[RGB],
-        profile: Optional[Union[str, Path]],
+        rgbs: list[RGB],
+        profile: str | Path | None,
         profile_bytes: bytes,
-    ) -> List[CMYK]:
+    ) -> list[CMYK]:
         """Convert RGB tuples through the sRGB to CMYK ICC transform.
 
         Args:
@@ -276,15 +277,15 @@ class ColorConverter:
             OSError: If the profile cannot be opened or parsed.
             ValueError: If the profile cannot build an sRGB to CMYK transform.
         """
-        label: Union[str, Path] = profile if profile is not None else DEFAULT_CMYK_PROFILE
+        label: str | Path = profile if profile is not None else DEFAULT_CMYK_PROFILE
         transform = ColorConverter._cmyk_transform(profile_bytes, label)
         if not rgbs:
             return []
         strip = Image.new("RGB", (len(rgbs), 1))
         strip.putdata(rgbs)
         converted = transform.apply(strip)
-        result: List[CMYK] = []
-        for c, m, y, k in cast(Iterable[Tuple[int, int, int, int]], converted.get_flattened_data()):
+        result: list[CMYK] = []
+        for c, m, y, k in cast(Iterable[tuple[int, int, int, int]], converted.get_flattened_data()):
             result.append(
                 (
                     round(c / 255 * 100),
@@ -298,7 +299,7 @@ class ColorConverter:
     @staticmethod
     def _cmyk_transform(
         profile_bytes: bytes,
-        label: Union[str, Path],
+        label: str | Path,
     ) -> ImageCms.ImageCmsTransform:
         """Return the sRGB -> CMYK transform for profile content.
 
@@ -425,8 +426,8 @@ class ColorConverter:
 def _cmyk_batch_with_record(
     colors: Iterable[RGB],
     method: str = "icc",
-    profile: Optional[Union[str, Path]] = None,
-) -> Tuple[ProfileRecord, List[CMYK]]:
+    profile: str | Path | None = None,
+) -> tuple[ProfileRecord, list[CMYK]]:
     """Convert colors to CMYK and record the profile from one read.
 
     Reading an explicit profile once keeps the recorded SHA-256 digest and

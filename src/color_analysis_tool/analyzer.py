@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Optional
 
 from PIL import Image
 from tqdm import tqdm
@@ -28,6 +28,7 @@ from .extractors.pixels import (
 )
 from .harmonics import ColorHarmony
 from .io import exporters
+from .io import manifest as batch_manifest
 from .provenance import ProfileRecord, TruncationRecord
 
 __all__ = [
@@ -40,9 +41,11 @@ __all__ = [
     "HARMONY_LIMIT",
     "RGB",
     "RGBA",
+    "OutputChecksum",
     "VALID_CMYK_METHODS",
     "VALID_EXTRACTORS",
     "VALID_SORT_OPTIONS",
+    "BatchOutcome",
     "BatchResult",
     "ColorConverter",
     "ColorHarmony",
@@ -59,7 +62,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import pandas as pd
 
-RGBA = Tuple[int, int, int, int]
+RGBA = tuple[int, int, int, int]
 
 VALID_SORT_OPTIONS: set[str] = exporters.VALID_SORT_OPTIONS
 
@@ -83,7 +86,7 @@ AUTO_PALETTE_SIZE = 32
 
 def _validate_analysis_options(
     sort_by: str,
-    max_colors: Union[int, str],
+    max_colors: int | str,
     extractor: str,
     harmony_engine: str,
     cmyk_method: str,
@@ -103,13 +106,10 @@ def _validate_analysis_options(
         raise ValueError(f"extractor must be one of {VALID_EXTRACTORS}, got {extractor!r}")
     if harmony_engine not in ColorHarmony.VALID_ENGINES:
         raise ValueError(
-            f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, "
-            f"got {harmony_engine!r}"
+            f"harmony_engine must be one of {ColorHarmony.VALID_ENGINES}, got {harmony_engine!r}"
         )
     if cmyk_method not in VALID_CMYK_METHODS:
-        raise ValueError(
-            f"cmyk_method must be one of {VALID_CMYK_METHODS}, " f"got {cmyk_method!r}"
-        )
+        raise ValueError(f"cmyk_method must be one of {VALID_CMYK_METHODS}, got {cmyk_method!r}")
 
 
 @dataclass
@@ -136,8 +136,8 @@ class ColorInfo:
     cmyk: CMYK
     weight: float
     oklch: color_spaces.OKLCh
-    harmonies: Dict[str, List[RGB]]
-    contrast: Optional[accessibility.ContrastReport] = None
+    harmonies: dict[str, list[RGB]]
+    contrast: accessibility.ContrastReport | None = None
 
 
 def _default_input_profile() -> ProfileRecord:
@@ -179,17 +179,17 @@ class RunConfiguration:
     cmyk_method: str = "icc"
     distance_metric: str = color_spaces.DEFAULT_DISTANCE
     cam16_viewing_conditions: color_spaces.ViewingConditions = color_spaces.SRGB_VIEWING_CONDITIONS
-    max_colors: Union[int, str] = "auto"
-    k: Optional[int] = None
+    max_colors: int | str = "auto"
+    k: int | None = None
     seed: int = clustering.KMEANS_SEED
     merge_delta_e: float = clustering.MERGE_DELTA_E
     sample_cap: int = clustering.SAMPLE_CAP
     auto_palette_threshold: int = AUTO_PALETTE_THRESHOLD
     auto_palette_size: int = AUTO_PALETTE_SIZE
     sort_order: str = "frequency"
-    truncation: Optional[TruncationRecord] = None
+    truncation: TruncationRecord | None = None
 
-    def to_dict(self) -> Dict[str, object]:
+    def to_dict(self) -> dict[str, object]:
         """Return the configuration as a JSON-ready dictionary."""
         conditions = self.cam16_viewing_conditions
         surround = conditions.surround
@@ -242,14 +242,241 @@ class ImageInfo:
     """
 
     filename: str
-    dimensions: Tuple[int, int]
+    dimensions: tuple[int, int]
     format: str
-    colors: List[ColorInfo]
-    dominant_color: Optional[RGB] = None
+    colors: list[ColorInfo]
+    dominant_color: RGB | None = None
     cmyk_profile: ProfileRecord = field(default_factory=_default_cmyk_profile)
     input_profile: ProfileRecord = field(default_factory=_default_input_profile)
     sort_by: str = "frequency"
     run_configuration: RunConfiguration = field(default_factory=RunConfiguration)
+
+
+@dataclass(frozen=True)
+class _AnalysisOptions:
+    """Internal options shared by analysis and batch helper functions."""
+
+    sort_by: str = "frequency"
+    max_colors: int | str = "auto"
+    extractor: str = "perceptual"
+    harmony_engine: str = "oklch"
+    cmyk_profile: str | Path | None = None
+    cmyk_method: str = "icc"
+    input_profile: str | Path | None = None
+    output_format: str = "txt"
+    fail_fast: bool = False
+
+    def validate(self) -> None:
+        """Validate the shared analysis selectors."""
+        _validate_analysis_options(
+            sort_by=self.sort_by,
+            max_colors=self.max_colors,
+            extractor=self.extractor,
+            harmony_engine=self.harmony_engine,
+            cmyk_method=self.cmyk_method,
+        )
+
+    def run_configuration(self, effective_k: int | None) -> RunConfiguration:
+        """Return the public provenance record for one analysis."""
+        return RunConfiguration(
+            extractor=self.extractor,
+            harmony_engine=self.harmony_engine,
+            cmyk_method=self.cmyk_method,
+            max_colors=self.max_colors,
+            k=effective_k,
+            sort_order=self.sort_by,
+        )
+
+    def manifest_dict(self) -> dict[str, object]:
+        """Return batch options as JSON-ready values."""
+        return {
+            "sort_by": self.sort_by,
+            "max_colors": self.max_colors,
+            "output_format": self.output_format,
+            "extractor": self.extractor,
+            "harmony_engine": self.harmony_engine,
+            "cmyk_profile": str(self.cmyk_profile) if self.cmyk_profile is not None else None,
+            "cmyk_method": self.cmyk_method,
+            "input_profile": str(self.input_profile) if self.input_profile is not None else None,
+            "fail_fast": self.fail_fast,
+        }
+
+
+def _open_analysis_image(
+    file_path: Path,
+    input_profile: str | Path | None,
+    raise_errors: bool,
+) -> tuple[Image.Image, ProfileRecord, str, tuple[int, int]] | None:
+    """Open and convert one image, retaining its source metadata."""
+    try:
+        with Image.open(file_path) as img:
+            original_format = img.format or "UNKNOWN"
+            dimensions = img.size
+            image, input_profile_record = convert_image_to_srgb(img, input_profile)
+    except InputProfileError:
+        raise
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        if raise_errors:
+            raise
+        logger.error(f"Error opening {file_path}: {exc}")
+        return None
+    return image, input_profile_record, original_format, dimensions
+
+
+def _weighted_entries(rgb_counts: dict[RGB, int]) -> list[tuple[RGB, float]]:
+    """Convert visible RGB counts to percentage weights."""
+    visible_pixels = sum(rgb_counts.values())
+    return [
+        (rgb, round(100 * count / visible_pixels, 2) if visible_pixels else 0.0)
+        for rgb, count in rgb_counts.items()
+    ]
+
+
+def _extract_legacy_entries(
+    image: Image.Image,
+    file_path: Path,
+    max_colors: int | str,
+) -> list[tuple[RGB, float]]:
+    """Extract exact or median-cut entries with the legacy pipeline."""
+    if isinstance(max_colors, str):
+        if _unique_visible_exceeds(image, AUTO_PALETTE_THRESHOLD):
+            logger.info(
+                f"{file_path}: more than {AUTO_PALETTE_THRESHOLD} unique "
+                f"visible colors, quantizing to {AUTO_PALETTE_SIZE} (auto palette)"
+            )
+            image = _quantize_preserving_alpha(image, AUTO_PALETTE_SIZE)
+    elif max_colors > 0:
+        image = _quantize_preserving_alpha(image, max_colors)
+    return _weighted_entries(_count_visible_rgb(image))
+
+
+def _extract_perceptual_entries(
+    image: Image.Image,
+    max_colors: int | str,
+) -> tuple[list[tuple[RGB, float]], int | None]:
+    """Extract exact or clustered entries with the perceptual pipeline."""
+    rgb_counts = _count_visible_rgb(image)
+    if isinstance(max_colors, str):
+        k = None if len(rgb_counts) <= AUTO_PALETTE_THRESHOLD else AUTO_PALETTE_SIZE
+    elif max_colors == 0:
+        k = None
+    else:
+        k = max_colors
+    if k is None or len(rgb_counts) <= k:
+        return _weighted_entries(rgb_counts), None
+    clusters = clustering.extract_palette(
+        rgb_counts,
+        k,
+        seed=clustering.KMEANS_SEED,
+        distance=color_spaces.DEFAULT_DISTANCE,
+    )
+    return [(cluster.rgb, cluster.weight) for cluster in clusters], k
+
+
+def _extract_entries(
+    image: Image.Image,
+    file_path: Path,
+    options: _AnalysisOptions,
+) -> tuple[list[tuple[RGB, float]], int | None]:
+    """Extract palette entries with the selected engine."""
+    if options.extractor == "legacy":
+        return _extract_legacy_entries(image, file_path, options.max_colors), None
+    return _extract_perceptual_entries(image, options.max_colors)
+
+
+def _build_image_info(
+    file_path: Path,
+    dimensions: tuple[int, int],
+    original_format: str,
+    input_profile_record: ProfileRecord,
+    entries: list[tuple[RGB, float]],
+    effective_k: int | None,
+    options: _AnalysisOptions,
+) -> ImageInfo:
+    """Enrich and assemble one analyzed image result."""
+    if not entries:
+        logger.warning(f"{file_path} has no visible (non-transparent) pixels")
+
+    entries.sort(key=lambda item: (-item[1], item[0]))
+    dominant_color: RGB | None = entries[0][0] if entries else None
+    oklch_values = {rgb: color_spaces.rgb_to_oklch(rgb) for rgb, _ in entries}
+    if options.sort_by == "hue":
+        entries.sort(
+            key=lambda item: (
+                0.0 if item[0][0] == item[0][1] == item[0][2] else oklch_values[item[0]][2]
+            )
+        )
+    elif options.sort_by == "saturation":
+        entries.sort(key=lambda item: oklch_values[item[0]][1], reverse=True)
+    elif options.sort_by == "brightness":
+        entries.sort(key=lambda item: oklch_values[item[0]][0], reverse=True)
+
+    # Explicit profiles are read once so provenance and conversion share bytes.
+    cmyk_record, cmyk_values = _cmyk_batch_with_record(
+        [rgb for rgb, _ in entries], method=options.cmyk_method, profile=options.cmyk_profile
+    )
+    colors: list[ColorInfo] = []
+    for idx, ((rgb, weight), cmyk) in enumerate(
+        tqdm(zip(entries, cmyk_values), total=len(entries), desc="Analyzing colors")
+    ):
+        harmonies = (
+            ColorHarmony.find_harmonies(rgb, engine=options.harmony_engine)
+            if idx < HARMONY_LIMIT
+            else {}
+        )
+        colors.append(
+            ColorInfo(
+                rgb=rgb,
+                hex=ColorConverter.rgb_to_hex(rgb),
+                cmyk=cmyk,
+                weight=weight,
+                oklch=color_spaces.normalize_oklch(oklch_values[rgb]),
+                harmonies=harmonies,
+                contrast=accessibility.contrast_report(rgb, dominant_color),
+            )
+        )
+
+    return ImageInfo(
+        filename=file_path.name,
+        dimensions=dimensions,
+        format=original_format,
+        colors=colors,
+        dominant_color=dominant_color,
+        cmyk_profile=cmyk_record,
+        input_profile=input_profile_record,
+        sort_by=options.sort_by,
+        run_configuration=options.run_configuration(effective_k),
+    )
+
+
+@dataclass(frozen=True)
+class OutputChecksum:
+    """SHA-256 digest of one output file.
+
+    Attributes:
+        path: Output file path.
+        sha256: Lowercase SHA-256 hex digest of the file bytes.
+    """
+
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True)
+class BatchOutcome:
+    """Outcome of one supported input in a batch run.
+
+    Attributes:
+        path: Input image path.
+        status: Outcome status: 'succeeded', 'failed', or 'skipped'.
+        reason: Failure reason or skip cause, if one applies.
+        outputs: Output files and checksums produced by a successful outcome.
+    """
+
+    path: Path
+    status: str
+    reason: str | None = None
+    outputs: tuple[OutputChecksum, ...] = ()
 
 
 @dataclass
@@ -257,14 +484,67 @@ class BatchResult:
     """Summary of a batch_process run.
 
     Attributes:
-        total: Number of supported image files found
-        succeeded: Number of files analyzed and written
-        failed: File paths skipped because analysis or saving failed
+        total: Number of supported image files found.
+        succeeded: Number of files analyzed and written.
+        failed: File paths for which analysis or saving failed.
+        skipped: Number of supported files not completed after fail-fast or
+            interruption.
+        outcomes: Structured outcome of every supported input.
+        manifest_path: Path to the JSON run manifest, after it is written.
     """
 
     total: int
     succeeded: int
-    failed: Tuple[Path, ...] = ()
+    failed: tuple[Path, ...] = ()
+    skipped: int = 0
+    outcomes: tuple[BatchOutcome, ...] = ()
+    manifest_path: Path | None = None
+
+
+def _validate_batch_output_format(output_format: str) -> None:
+    """Validate the file-based formats supported by batch processing."""
+    if output_format == "dataframe":
+        raise ValueError(
+            "output_format='dataframe' is only supported by save_analysis; "
+            "use 'json' for batch processing"
+        )
+    if output_format not in exporters.VALID_OUTPUT_FORMATS:
+        raise ValueError(
+            f"output_format must be one of {{'txt', 'json', 'css'}}, got {output_format!r}"
+        )
+
+
+def _failed_batch_outcome(file_path: Path, stage: str, error: Exception) -> BatchOutcome:
+    """Log and return one failed input outcome."""
+    reason = f"{stage} failed: {error}"
+    logger.error(f"{file_path}: {reason}")
+    return BatchOutcome(file_path, "failed", reason)
+
+
+def _finish_batch(
+    inputs: list[Path],
+    outcomes: list[BatchOutcome],
+    input_dir: Path,
+    output_dir: Path,
+    options: _AnalysisOptions,
+) -> BatchResult:
+    """Summarize outcomes and write the batch manifest."""
+    result = BatchResult(
+        total=len(inputs),
+        succeeded=sum(outcome.status == "succeeded" for outcome in outcomes),
+        failed=tuple(outcome.path for outcome in outcomes if outcome.status == "failed"),
+        skipped=sum(outcome.status == "skipped" for outcome in outcomes),
+        outcomes=tuple(outcomes),
+    )
+    result.manifest_path = batch_manifest.write_batch_manifest(
+        output_dir, input_dir, result, options.manifest_dict()
+    )
+    if result.failed:
+        logger.warning(
+            f"{len(result.failed)} of {result.total} files failed: "
+            f"{', '.join(str(path) for path in result.failed)}"
+        )
+    return result
 
 
 class ImageAnalyzer:
@@ -287,15 +567,16 @@ class ImageAnalyzer:
 
     def analyze_image(
         self,
-        file_path: Union[str, Path],
+        file_path: str | Path,
         sort_by: str = "frequency",
-        max_colors: Union[int, str] = "auto",
+        max_colors: int | str = "auto",
         extractor: str = "perceptual",
         harmony_engine: str = "oklch",
-        cmyk_profile: Optional[Union[str, Path]] = None,
+        cmyk_profile: str | Path | None = None,
         cmyk_method: str = "icc",
-        input_profile: Optional[Union[str, Path]] = None,
-    ) -> Optional[ImageInfo]:
+        input_profile: str | Path | None = None,
+        _raise_errors: bool = False,
+    ) -> ImageInfo | None:
         """Analyze colors in an image file.
 
         Args:
@@ -328,6 +609,8 @@ class ImageAnalyzer:
             input_profile: Optional path to a source ICC profile. It overrides
                 an embedded profile. Untagged CMYK images use the bundled
                 FOGRA39 profile; other untagged images are assumed to be sRGB.
+            _raise_errors: Internal flag used by batch processing to retain
+                per-file exception details.
 
         Returns:
             ImageInfo object containing analysis results, or None if analysis
@@ -347,157 +630,41 @@ class ImageAnalyzer:
             RuntimeError: If managed ingestion or ICC CMYK conversion
                 requires unavailable LittleCMS support.
         """
-        _validate_analysis_options(
+        options = _AnalysisOptions(
             sort_by=sort_by,
             max_colors=max_colors,
             extractor=extractor,
             harmony_engine=harmony_engine,
+            cmyk_profile=cmyk_profile,
             cmyk_method=cmyk_method,
+            input_profile=input_profile,
         )
-
+        options.validate()
         file_path = Path(file_path)
-        try:
-            with Image.open(file_path) as img:
-                original_format = img.format or "UNKNOWN"
-                dimensions = img.size
-                image, input_profile_record = convert_image_to_srgb(img, input_profile)
-
-        except InputProfileError:
-            raise
-        except (OSError, ValueError, Image.DecompressionBombError) as exc:
-            logger.error(f"Error opening {file_path}: {exc}")
+        opened = _open_analysis_image(file_path, input_profile, _raise_errors)
+        if opened is None:
             return None
-
-        effective_k: Optional[int] = None
-        if extractor == "legacy":
-            # v1 pipeline: exact counting, median-cut palette reduction.
-            # The bounded probe avoids building a full Counter over a
-            # high-color image before the threshold decision
-            if isinstance(max_colors, str):  # "auto", validated above
-                if _unique_visible_exceeds(image, AUTO_PALETTE_THRESHOLD):
-                    logger.info(
-                        f"{file_path}: more than {AUTO_PALETTE_THRESHOLD} unique "
-                        f"visible colors, quantizing to {AUTO_PALETTE_SIZE} (auto palette)"
-                    )
-                    image = _quantize_preserving_alpha(image, AUTO_PALETTE_SIZE)
-            elif max_colors > 0:
-                image = _quantize_preserving_alpha(image, max_colors)
-            rgb_counts = _count_visible_rgb(image)
-            visible_pixels = sum(rgb_counts.values())
-            entries: List[Tuple[RGB, float]] = [
-                (rgb, round(100 * count / visible_pixels, 2) if visible_pixels else 0.0)
-                for rgb, count in rgb_counts.items()
-            ]
-        else:
-            # Perceptual pipeline: k-means++ in OKLab with coverage weights
-            rgb_counts = _count_visible_rgb(image)
-            visible_pixels = sum(rgb_counts.values())
-            if isinstance(max_colors, str):
-                k: Optional[int] = (
-                    None if len(rgb_counts) <= AUTO_PALETTE_THRESHOLD else AUTO_PALETTE_SIZE
-                )
-            elif max_colors == 0:
-                k = None
-            else:
-                k = max_colors
-            if k is None or len(rgb_counts) <= k:
-                entries = [
-                    (rgb, round(100 * count / visible_pixels, 2) if visible_pixels else 0.0)
-                    for rgb, count in rgb_counts.items()
-                ]
-            else:
-                clusters = clustering.extract_palette(
-                    rgb_counts,
-                    k,
-                    seed=clustering.KMEANS_SEED,
-                    distance=color_spaces.DEFAULT_DISTANCE,
-                )
-                effective_k = k
-                entries = [(c.rgb, c.weight) for c in clusters]
-
-        # Weights are relative to the visible-pixel count, so palettes
-        # from images with transparency still sum to 100%. A fully
-        # transparent image yields an empty palette and no dominant color.
-        if visible_pixels == 0:
-            logger.warning(f"{file_path} has no visible (non-transparent) pixels")
-
-        # Sort by weight descending, then apply the requested criterion
-        entries.sort(key=lambda item: (-item[1], item[0]))
-
-        # Dominant color is the highest-weight visible color, resolved on
-        # the deterministic weight order so it does not depend on sort_by;
-        # transparent pixels never count
-        dominant_color: Optional[RGB] = entries[0][0] if entries else None
-
-        oklch_values = {rgb: color_spaces.rgb_to_oklch(rgb) for rgb, _ in entries}
-
-        if sort_by == "hue":
-            entries.sort(
-                key=lambda item: (
-                    0.0 if item[0][0] == item[0][1] == item[0][2] else oklch_values[item[0]][2]
-                )
-            )
-        elif sort_by == "saturation":
-            entries.sort(key=lambda item: oklch_values[item[0]][1], reverse=True)
-        elif sort_by == "brightness":
-            entries.sort(key=lambda item: oklch_values[item[0]][0], reverse=True)
-
-        # Read an explicit CMYK profile once so provenance and transform use
-        # the same bytes, and validate it even when the palette is empty
-        cmyk_record, cmyk_values = _cmyk_batch_with_record(
-            [rgb for rgb, _ in entries], method=cmyk_method, profile=cmyk_profile
-        )
-
-        colors: List[ColorInfo] = []
-        for idx, ((rgb, weight), cmyk) in enumerate(
-            tqdm(zip(entries, cmyk_values), total=len(entries), desc="Analyzing colors")
-        ):
-            harmonies = (
-                ColorHarmony.find_harmonies(rgb, engine=harmony_engine)
-                if idx < HARMONY_LIMIT
-                else {}
-            )
-            colors.append(
-                ColorInfo(
-                    rgb=rgb,
-                    hex=ColorConverter.rgb_to_hex(rgb),
-                    cmyk=cmyk,
-                    weight=weight,
-                    oklch=color_spaces.normalize_oklch(oklch_values[rgb]),
-                    harmonies=harmonies,
-                    contrast=accessibility.contrast_report(rgb, dominant_color),
-                )
-            )
-
-        run_configuration = RunConfiguration(
-            extractor=extractor,
-            harmony_engine=harmony_engine,
-            cmyk_method=cmyk_method,
-            max_colors=max_colors,
-            k=effective_k,
-            sort_order=sort_by,
-        )
-
-        return ImageInfo(
-            filename=file_path.name,
-            dimensions=dimensions,
-            format=original_format,
-            colors=colors,
-            dominant_color=dominant_color,
-            cmyk_profile=cmyk_record,
-            input_profile=input_profile_record,
-            sort_by=sort_by,
-            run_configuration=run_configuration,
+        image, input_profile_record, original_format, dimensions = opened
+        entries, effective_k = _extract_entries(image, file_path, options)
+        return _build_image_info(
+            file_path,
+            dimensions,
+            original_format,
+            input_profile_record,
+            entries,
+            effective_k,
+            options,
         )
 
     def save_analysis(
         self,
-        output_dir: Union[str, Path],
+        output_dir: str | Path,
         image_info: ImageInfo,
-        sort_by: Optional[str] = None,
+        sort_by: str | None = None,
         output_format: str = "txt",
-        input_base: Optional[Path] = None,
-        file_path: Optional[Path] = None,
+        input_base: Path | None = None,
+        file_path: Path | None = None,
+        _output_checksums: dict[Path, str] | None = None,
     ) -> Optional["pd.DataFrame"]:
         """Save analysis results to a file or return a DataFrame.
 
@@ -517,6 +684,9 @@ class ImageAnalyzer:
             file_path: Original file path; used with input_base to compute
                 the relative subdirectory for output.
 
+            _output_checksums: Internal mapping populated with output SHA-256
+                digests for batch manifests.
+
         Returns:
             A pandas DataFrame for output_format='dataframe'; otherwise None.
 
@@ -533,27 +703,79 @@ class ImageAnalyzer:
             output_format=output_format,
             input_base=input_base,
             file_path=file_path,
+            _output_checksums=_output_checksums,
+        )
+
+    def _process_batch_file(
+        self,
+        file_path: Path,
+        input_dir: Path,
+        output_dir: Path,
+        options: _AnalysisOptions,
+    ) -> BatchOutcome:
+        """Analyze and save one input, returning its structured outcome."""
+        logger.info(f"Processing {file_path}...")
+        try:
+            image_info = self.analyze_image(
+                file_path,
+                sort_by=options.sort_by,
+                max_colors=options.max_colors,
+                extractor=options.extractor,
+                harmony_engine=options.harmony_engine,
+                cmyk_profile=options.cmyk_profile,
+                cmyk_method=options.cmyk_method,
+                input_profile=options.input_profile,
+                _raise_errors=True,
+            )
+        except InputProfileError:
+            raise
+        except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as exc:
+            return _failed_batch_outcome(file_path, "analysis", exc)
+        if image_info is None:
+            return _failed_batch_outcome(file_path, "analysis", RuntimeError("no result returned"))
+
+        output_checksums: dict[Path, str] = {}
+        try:
+            self.save_analysis(
+                output_dir,
+                image_info,
+                sort_by=options.sort_by,
+                output_format=options.output_format,
+                input_base=input_dir,
+                file_path=file_path,
+                _output_checksums=output_checksums,
+            )
+        except OSError as exc:
+            return _failed_batch_outcome(file_path, "save", exc)
+        return BatchOutcome(
+            file_path,
+            "succeeded",
+            outputs=tuple(
+                OutputChecksum(path, digest) for path, digest in output_checksums.items()
+            ),
         )
 
     def batch_process(
         self,
-        input_dir: Union[str, Path],
-        output_dir: Union[str, Path],
+        input_dir: str | Path,
+        output_dir: str | Path,
         sort_by: str = "frequency",
-        max_colors: Union[int, str] = "auto",
+        max_colors: int | str = "auto",
         output_format: str = "txt",
         extractor: str = "perceptual",
         harmony_engine: str = "oklch",
-        cmyk_profile: Optional[Union[str, Path]] = None,
+        cmyk_profile: str | Path | None = None,
         cmyk_method: str = "icc",
-        input_profile: Optional[Union[str, Path]] = None,
+        input_profile: str | Path | None = None,
+        fail_fast: bool = False,
     ) -> BatchResult:
         """Process all supported images in a directory recursively.
 
         Args:
             input_dir: Directory containing images to process.
-            output_dir: Root directory where analysis results will be saved.
-                Subdirectory structure from input_dir is mirrored.
+            output_dir: Root directory where analysis results and
+                batch-manifest.json will be saved. Subdirectory structure from
+                input_dir is mirrored for analysis results.
             sort_by: Sorting criterion for colors in each analysis.
             max_colors: Palette size control, as in analyze_image ('auto'
                 default, integer 1-256, or 0 for no palette reduction).
@@ -564,34 +786,36 @@ class ImageAnalyzer:
             cmyk_method: CMYK conversion method, as in analyze_image.
             input_profile: Optional source ICC profile applied to every image,
                 as in analyze_image.
+            fail_fast: Stop after the first analysis or save failure. Remaining
+                supported inputs are marked skipped.
 
         Returns:
-            BatchResult summary with the number of supported files found,
-            files written, and the paths that failed analysis or saving.
-            Files that cannot be analyzed are skipped so the batch continues.
+            BatchResult with summary counts, per-input outcomes, and the run
+            manifest path. Unsupported files are excluded from the input list.
+            Without fail_fast, per-file failures do not stop the batch.
 
         Raises:
             ValueError: If output_format is 'dataframe', if output_format is
                 not a supported format, or if any analysis option is invalid.
             FileNotFoundError: If input_dir does not exist.
             NotADirectoryError: If input_dir is not a directory.
+            OSError: If the run manifest cannot be written.
+            KeyboardInterrupt: If processing is interrupted. A manifest is
+                written with uncompleted inputs marked skipped before re-raising.
         """
-        if output_format == "dataframe":
-            raise ValueError(
-                "output_format='dataframe' is only supported by save_analysis; "
-                "use 'json' for batch processing"
-            )
-        if output_format not in exporters.VALID_OUTPUT_FORMATS:
-            raise ValueError(
-                f"output_format must be one of {{'txt', 'json', 'css'}}, got {output_format!r}"
-            )
-        _validate_analysis_options(
+        options = _AnalysisOptions(
             sort_by=sort_by,
             max_colors=max_colors,
             extractor=extractor,
             harmony_engine=harmony_engine,
+            cmyk_profile=cmyk_profile,
             cmyk_method=cmyk_method,
+            input_profile=input_profile,
+            output_format=output_format,
+            fail_fast=fail_fast,
         )
+        _validate_batch_output_format(options.output_format)
+        options.validate()
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
         if not input_dir.exists():
@@ -599,47 +823,30 @@ class ImageAnalyzer:
         if not input_dir.is_dir():
             raise NotADirectoryError(f"Input path is not a directory: {input_dir}")
 
-        total = 0
-        succeeded = 0
-        failed: List[Path] = []
-        # sorted() gives a deterministic processing order across filesystems
-        for file_path in tqdm(sorted(input_dir.rglob("*")), desc="Processing files"):
-            if file_path.suffix.lower() not in self.SUPPORTED_FORMATS or not file_path.is_file():
-                continue
-            total += 1
-            logger.info(f"Processing {file_path}...")
-            image_info = self.analyze_image(
-                file_path,
-                sort_by=sort_by,
-                max_colors=max_colors,
-                extractor=extractor,
-                harmony_engine=harmony_engine,
-                cmyk_profile=cmyk_profile,
-                cmyk_method=cmyk_method,
-                input_profile=input_profile,
+        inputs = [
+            path
+            for path in sorted(input_dir.rglob("*"))
+            if path.suffix.lower() in self.SUPPORTED_FORMATS and path.is_file()
+        ]
+        outcomes: list[BatchOutcome] = []
+        try:
+            for index, file_path in enumerate(tqdm(inputs, desc="Processing files")):
+                outcome = self._process_batch_file(file_path, input_dir, output_dir, options)
+                outcomes.append(outcome)
+                if outcome.status == "failed" and options.fail_fast:
+                    outcomes.extend(
+                        BatchOutcome(path, "skipped", "not attempted after fail-fast")
+                        for path in inputs[index + 1 :]
+                    )
+                    break
+        except KeyboardInterrupt:
+            completed = {outcome.path for outcome in outcomes}
+            outcomes.extend(
+                BatchOutcome(path, "skipped", "batch interrupted before completion")
+                for path in inputs
+                if path not in completed
             )
-            if image_info is None:
-                failed.append(file_path)
-                continue
-            try:
-                self.save_analysis(
-                    output_dir,
-                    image_info,
-                    sort_by=sort_by,
-                    output_format=output_format,
-                    input_base=input_dir,
-                    file_path=file_path,
-                )
-            except OSError as exc:
-                # Skip the failed file instead of aborting the batch
-                logger.error(f"Error saving analysis for {file_path}: {exc}")
-                failed.append(file_path)
-                continue
-            succeeded += 1
+            _finish_batch(inputs, outcomes, input_dir, output_dir, options)
+            raise
 
-        if failed:
-            logger.warning(
-                f"{len(failed)} of {total} files failed: "
-                f"{', '.join(str(path) for path in failed)}"
-            )
-        return BatchResult(total=total, succeeded=succeeded, failed=tuple(failed))
+        return _finish_batch(inputs, outcomes, input_dir, output_dir, options)

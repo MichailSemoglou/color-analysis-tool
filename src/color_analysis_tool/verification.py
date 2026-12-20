@@ -18,8 +18,8 @@ References:
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple
 
 from .accessibility import apca_contrast, wcag_contrast
 from .color_spaces.core import (
@@ -39,7 +39,7 @@ WCAG_SOURCE = "WCAG 2.2 (W3C Recommendation), https://www.w3.org/TR/WCAG22/"
 APCA_SOURCE = "APCA-W3 0.0.98G-4g (February 15, 2021), https://github.com/Myndex/apca-w3"
 
 # Sharma, Wu, and Dalal (2005), Table 1: (lab1, lab2, expected CIEDE2000).
-SHARMA_CIEDE2000_PAIRS: Tuple[Tuple[LAB, LAB, float], ...] = (
+SHARMA_CIEDE2000_PAIRS: tuple[tuple[LAB, LAB, float], ...] = (
     ((50.0000, 2.6772, -79.7751), (50.0000, 0.0000, -82.7485), 2.0425),
     ((50.0000, 3.1571, -77.2803), (50.0000, 0.0000, -82.7485), 2.8615),
     ((50.0000, 2.8361, -74.0200), (50.0000, 0.0000, -82.7485), 3.4412),
@@ -79,8 +79,8 @@ SHARMA_TOLERANCE = 1e-4
 
 # Ottosson (2020; matrices revised 2021-01-25): (name, rgb, expected OKLab,
 # per-component tolerances).
-OTOSSON_OKLAB_REFERENCES: Tuple[
-    Tuple[str, RGB, Tuple[float, float, float], Tuple[float, float, float]], ...
+OTOSSON_OKLAB_REFERENCES: tuple[
+    tuple[str, RGB, tuple[float, float, float], tuple[float, float, float]], ...
 ] = (
     ("red", (255, 0, 0), (0.6279553606, 0.2248630611, 0.1258462985), (1e-6, 1e-6, 1e-6)),
     ("green", (0, 255, 0), (0.8664396116, -0.2338875742, 0.1794984799), (1e-6, 1e-6, 1e-6)),
@@ -95,21 +95,21 @@ OTOSSON_OKLAB_REFERENCES: Tuple[
 )
 
 # WCAG 2.2 relative luminance definition: (name, rgb, expected, tolerance).
-WCAG_LUMINANCE_REFERENCES: Tuple[Tuple[str, RGB, float, float], ...] = (
+WCAG_LUMINANCE_REFERENCES: tuple[tuple[str, RGB, float, float], ...] = (
     ("white", (255, 255, 255), 1.0, 1e-12),
     ("black", (0, 0, 0), 0.0, 1e-12),
     ("mid gray", (128, 128, 128), ((128 / 255 + 0.055) / 1.055) ** 2.4, 1e-12),
 )
 
 # WCAG 2.2 contrast ratio: (name, rgb1, rgb2, expected, tolerance).
-WCAG_CONTRAST_REFERENCES: Tuple[Tuple[str, RGB, RGB, float, float], ...] = (
+WCAG_CONTRAST_REFERENCES: tuple[tuple[str, RGB, RGB, float, float], ...] = (
     ("black on white", (0, 0, 0), (255, 255, 255), 21.0, 1e-9),
     ("identical gray", (128, 128, 128), (128, 128, 128), 1.0, 1e-12),
     ("#777777 on white", (119, 119, 119), (255, 255, 255), 4.48, 0.01),
 )
 
 # APCA-W3 0.0.98G-4g: (name, text rgb, background rgb, expected Lc, tolerance).
-APCA_REFERENCE_CASES: Tuple[Tuple[str, RGB, RGB, float, float], ...] = (
+APCA_REFERENCE_CASES: tuple[tuple[str, RGB, RGB, float, float], ...] = (
     ("black on white", (0, 0, 0), (255, 255, 255), 106.0, 1.0),
     ("white on black", (255, 255, 255), (0, 0, 0), -107.9, 1.0),
     ("identical gray", (128, 128, 128), (128, 128, 128), 0.0, 0.0),
@@ -131,7 +131,7 @@ class SourceVerification:
     method: str
     source: str
     total: int
-    failures: Tuple[str, ...]
+    failures: tuple[str, ...]
 
     @property
     def passed(self) -> int:
@@ -144,9 +144,9 @@ class SourceVerification:
         return not self.failures
 
 
-def _check_ciede2000() -> List[str]:
+def _check_ciede2000() -> list[str]:
     """Return failure descriptions for the Sharma CIEDE2000 test pairs."""
-    failures: List[str] = []
+    failures: list[str] = []
     for index, (lab1, lab2, expected) in enumerate(SHARMA_CIEDE2000_PAIRS, start=1):
         actual = delta_e_ciede2000(lab1, lab2)
         if not math.isfinite(actual) or abs(actual - expected) > SHARMA_TOLERANCE:
@@ -154,9 +154,9 @@ def _check_ciede2000() -> List[str]:
     return failures
 
 
-def _check_oklab() -> List[str]:
+def _check_oklab() -> list[str]:
     """Return failure descriptions for the Ottosson OKLab reference colors."""
-    failures: List[str] = []
+    failures: list[str] = []
     for name, rgb, expected, tolerances in OTOSSON_OKLAB_REFERENCES:
         actual = rgb_to_oklab(rgb)
         if any(
@@ -167,9 +167,9 @@ def _check_oklab() -> List[str]:
     return failures
 
 
-def _check_wcag() -> List[str]:
+def _check_wcag() -> list[str]:
     """Return failure descriptions for the WCAG 2.2 reference cases."""
-    failures: List[str] = []
+    failures: list[str] = []
     for name, rgb, expected, tolerance in WCAG_LUMINANCE_REFERENCES:
         actual = relative_luminance(rgb)
         if not math.isfinite(actual) or abs(actual - expected) > tolerance:
@@ -181,9 +181,9 @@ def _check_wcag() -> List[str]:
     return failures
 
 
-def _check_apca() -> List[str]:
+def _check_apca() -> list[str]:
     """Return failure descriptions for the APCA-W3 reference cases."""
-    failures: List[str] = []
+    failures: list[str] = []
     for name, text, background, expected, tolerance in APCA_REFERENCE_CASES:
         actual = apca_contrast(text, background)
         if not math.isfinite(actual) or abs(actual - expected) > tolerance:
@@ -191,7 +191,7 @@ def _check_apca() -> List[str]:
     return failures
 
 
-def verify_sources() -> Tuple[SourceVerification, ...]:
+def verify_sources() -> tuple[SourceVerification, ...]:
     """Run the published reference checks against the installed implementation.
 
     Returns:

@@ -19,7 +19,6 @@ References:
 
 import math
 from dataclasses import dataclass
-from typing import Tuple
 
 from .core import (
     RGB,
@@ -30,7 +29,7 @@ from .core import (
     rgb_to_xyz,
 )
 
-CAM16UCS = Tuple[float, float, float]
+CAM16UCS = tuple[float, float, float]
 
 # CAT16 chromatic adaptation matrix (Li et al. 2017)
 _M16 = (
@@ -44,7 +43,7 @@ _UCS_C1 = 0.007
 _UCS_C2 = 0.0228
 
 
-def _apply_cat16(x: float, y: float, z: float) -> Tuple[float, float, float]:
+def _apply_cat16(x: float, y: float, z: float) -> tuple[float, float, float]:
     """Apply the CAT16 matrix to CIE XYZ."""
     return (
         _M16[0][0] * x + _M16[0][1] * y + _M16[0][2] * z,

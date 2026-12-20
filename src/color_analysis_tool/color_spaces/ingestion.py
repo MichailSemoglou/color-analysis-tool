@@ -8,7 +8,7 @@ Reference:
 import io
 from importlib import resources as importlib_resources
 from pathlib import Path
-from typing import Optional, Tuple, Union, cast
+from typing import cast
 
 from PIL import Image
 
@@ -30,8 +30,8 @@ class InputProfileError(OSError):
 
 def convert_image_to_srgb(
     image: Image.Image,
-    input_profile: Optional[Union[str, Path]] = None,
-) -> Tuple[Image.Image, ProfileRecord]:
+    input_profile: str | Path | None = None,
+) -> tuple[Image.Image, ProfileRecord]:
     """Convert an image to RGBA in the sRGB working space.
 
     An explicit profile overrides an embedded profile. Embedded profiles are

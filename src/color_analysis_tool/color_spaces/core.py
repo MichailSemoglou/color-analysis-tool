@@ -23,13 +23,12 @@ References:
 """
 
 import math
-from typing import Tuple
 
-RGB = Tuple[int, int, int]
-OKLab = Tuple[float, float, float]
-OKLCh = Tuple[float, float, float]
-LAB = Tuple[float, float, float]
-XYZ = Tuple[float, float, float]
+RGB = tuple[int, int, int]
+OKLab = tuple[float, float, float]
+OKLCh = tuple[float, float, float]
+LAB = tuple[float, float, float]
+XYZ = tuple[float, float, float]
 
 # D65 reference white in XYZ (Y normalized to 1)
 _D65_XN = 0.95047
@@ -94,7 +93,7 @@ def _linear_srgb_to_oklab(r: float, g: float, b: float) -> OKLab:
     )
 
 
-def _oklab_to_linear_srgb(lab: OKLab) -> Tuple[float, float, float]:
+def _oklab_to_linear_srgb(lab: OKLab) -> tuple[float, float, float]:
     """Linear sRGB channels in 0-1 from OKLab; may fall outside 0-1."""
     lightness, a, b = lab
     l_ = lightness + 0.3963377774 * a + 0.2158037573 * b
@@ -399,7 +398,7 @@ def relative_luminance(rgb: RGB) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
-def _clip_oklab_to_srgb(lab: OKLab) -> Tuple[OKLab, RGB]:
+def _clip_oklab_to_srgb(lab: OKLab) -> tuple[OKLab, RGB]:
     """Clip OKLab to sRGB and return clipped OKLab and 8-bit RGB."""
     linear = _oklab_to_linear_srgb(lab)
     encoded = [min(1.0, max(0.0, _linear_channel_to_srgb(c))) for c in linear]

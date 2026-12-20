@@ -29,7 +29,6 @@ Reference:
 import logging
 import random
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
 
 from ..color_spaces.core import (
     RGB,
@@ -76,7 +75,7 @@ class Cluster:
     weight: float
 
 
-def _subsample(items: List[Tuple[RGB, int]], cap: int, rng: random.Random) -> List[Tuple[RGB, int]]:
+def _subsample(items: list[tuple[RGB, int]], cap: int, rng: random.Random) -> list[tuple[RGB, int]]:
     """Weighted subsample without replacement via Efraimidis-Spirakis keys.
 
     The key u ** (1 / w) per item is the reservoir method of Efraimidis
@@ -100,8 +99,8 @@ def _squared_distance(a: OKLab, b: OKLab) -> float:
 
 
 def _init_kmeans_plus_plus(
-    points: List[OKLab], weights: List[int], k: int, rng: random.Random
-) -> List[OKLab]:
+    points: list[OKLab], weights: list[int], k: int, rng: random.Random
+) -> list[OKLab]:
     """k-means++ seeding: first center weighted by count, the rest by D^2."""
     first = rng.choices(range(len(points)), weights=weights, k=1)[0]
     centroids = [points[first]]
@@ -115,7 +114,7 @@ def _init_kmeans_plus_plus(
     return centroids
 
 
-def _fit_kmeans(points: List[OKLab], weights: List[int], k: int, rng: random.Random) -> List[OKLab]:
+def _fit_kmeans(points: list[OKLab], weights: list[int], k: int, rng: random.Random) -> list[OKLab]:
     """Weighted k-means over OKLab points with a fixed iteration bound."""
     centroids = _init_kmeans_plus_plus(points, weights, k, rng)
     for _iteration in range(MAX_ITERATIONS):
@@ -129,7 +128,7 @@ def _fit_kmeans(points: List[OKLab], weights: List[int], k: int, rng: random.Ran
             counts[nearest] += weight
 
         movement = 0.0
-        new_centroids: List[OKLab] = []
+        new_centroids: list[OKLab] = []
         for idx in range(k):
             if counts[idx] == 0:
                 # Empty cluster: reseed at the point farthest from its
@@ -158,8 +157,8 @@ def _fit_kmeans(points: List[OKLab], weights: List[int], k: int, rng: random.Ran
 
 
 def _assign_all(
-    items: List[Tuple[RGB, int]], centroids: List[OKLab]
-) -> Tuple[List[OKLab], List[int]]:
+    items: list[tuple[RGB, int]], centroids: list[OKLab]
+) -> tuple[list[OKLab], list[int]]:
     """Assign every unique color to its nearest centroid.
 
     Returns per-cluster pixel counts computed over the full input (not
@@ -179,8 +178,8 @@ def _assign_all(
         sums[nearest][1] += point[1] * count
         sums[nearest][2] += point[2] * count
 
-    new_centroids: List[OKLab] = []
-    new_counts: List[int] = []
+    new_centroids: list[OKLab] = []
+    new_counts: list[int] = []
     for idx in range(k):
         if counts[idx] == 0:
             continue
@@ -197,8 +196,8 @@ def _assign_all(
 
 
 def _merge_near_duplicates(
-    centroids: List[OKLab], counts: List[int], distance: str = DEFAULT_DISTANCE
-) -> Tuple[List[OKLab], List[int]]:
+    centroids: list[OKLab], counts: list[int], distance: str = DEFAULT_DISTANCE
+) -> tuple[list[OKLab], list[int]]:
     """Greedily merge clusters closer than MERGE_DELTA_E in a metric.
 
     The heavier cluster absorbs the lighter one; the merged centroid is
@@ -248,11 +247,11 @@ def _centroid_to_rgb(centroid: OKLab) -> RGB:
 
 
 def extract_palette(
-    counts: Dict[RGB, int],
+    counts: dict[RGB, int],
     k: int,
     seed: int = KMEANS_SEED,
     distance: str = DEFAULT_DISTANCE,
-) -> List[Cluster]:
+) -> list[Cluster]:
     """Cluster unique visible colors into a perceptual palette.
 
     Args:
@@ -302,7 +301,7 @@ def extract_palette(
     weights = [count for _, count in working]
 
     logger.info(
-        f"Fitting k-means++ (k={k}) on {len(working)} weighted colors " f"({len(items)} unique)"
+        f"Fitting k-means++ (k={k}) on {len(working)} weighted colors ({len(items)} unique)"
     )
     centroids = _fit_kmeans(points, weights, k, rng)
 

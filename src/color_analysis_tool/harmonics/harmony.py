@@ -1,7 +1,6 @@
 """Color harmony calculations in OkLCh and the legacy HSV space."""
 
 import colorsys
-from typing import Dict, List, Tuple
 
 from ..color_spaces import core as color_spaces
 from ..color_spaces.converter import _validate_rgb
@@ -14,7 +13,7 @@ class ColorHarmony:
     VALID_ENGINES = {"oklch", "hsv_legacy"}
 
     @staticmethod
-    def find_harmonies(base_color: RGB, engine: str = "oklch") -> Dict[str, List[RGB]]:
+    def find_harmonies(base_color: RGB, engine: str = "oklch") -> dict[str, list[RGB]]:
         """Calculate color harmonies for a given base color.
 
         Calculates complementary, analogous, triadic, and tetradic
@@ -42,11 +41,11 @@ class ColorHarmony:
         return ColorHarmony._find_harmonies_oklch(base_color)
 
     @staticmethod
-    def _find_harmonies_oklch(base_color: RGB) -> Dict[str, List[RGB]]:
+    def _find_harmonies_oklch(base_color: RGB) -> dict[str, list[RGB]]:
         """OkLCh hue rotation with CSS Color 4 gamut mapping."""
         lightness, chroma, hue = color_spaces.rgb_to_oklch(base_color)
 
-        hue_sets: Dict[str, List[float]] = {
+        hue_sets: dict[str, list[float]] = {
             "complementary": [(hue + 180) % 360],
             "analogous": [(hue - 30) % 360, hue, (hue + 30) % 360],
             "triadic": [(hue + 120) % 360, hue, (hue + 240) % 360],
@@ -59,13 +58,13 @@ class ColorHarmony:
         }
 
     @staticmethod
-    def _find_harmonies_hsv(base_color: RGB) -> Dict[str, List[RGB]]:
+    def _find_harmonies_hsv(base_color: RGB) -> dict[str, list[RGB]]:
         """v1 HSV hue rotation, retained for reproducibility."""
         r, g, b = base_color
         h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
         h = h * 360
 
-        hsv_sets: Dict[str, List[Tuple[float, float, float]]] = {
+        hsv_sets: dict[str, list[tuple[float, float, float]]] = {
             "complementary": [((h + 180) % 360, s, v)],
             "analogous": [
                 ((h - 30) % 360, s, v),

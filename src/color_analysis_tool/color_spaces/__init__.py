@@ -21,7 +21,6 @@ from .core import (
     XYZ,
     OKLab,
     OKLCh,
-    _cbrt,
     delta_e_ciede2000,
     gamut_map_oklch,
     normalize_oklch,
@@ -34,6 +33,9 @@ from .core import (
     rgb_to_oklab,
     rgb_to_oklch,
     rgb_to_xyz,
+)
+from .core import (
+    _cbrt as _cbrt,
 )
 from .distance import (
     DEFAULT_DISTANCE,
@@ -60,7 +62,6 @@ __all__ = [
     "VALID_DISTANCE_METRICS",
     "ViewingConditions",
     "XYZ",
-    "_cbrt",
     "color_distance",
     "delta_e_cam16_ucs",
     "delta_e_ciede2000",

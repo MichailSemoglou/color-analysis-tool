@@ -16,7 +16,6 @@ must be converted to sRGB before scoring.
 
 import math
 from dataclasses import dataclass
-from typing import Optional
 
 from .color_spaces import RGB, relative_luminance
 from .color_spaces.core import _validate_rgb
@@ -72,7 +71,7 @@ class ContrastReport:
 
     on_white: ContrastAgainst
     on_black: ContrastAgainst
-    vs_dominant: Optional[ContrastAgainst]
+    vs_dominant: ContrastAgainst | None
 
 
 def wcag_contrast(rgb1: RGB, rgb2: RGB) -> float:
@@ -195,7 +194,7 @@ def contrast_against(rgb: RGB, background: RGB) -> ContrastAgainst:
     )
 
 
-def contrast_report(rgb: RGB, dominant: Optional[RGB] = None) -> ContrastReport:
+def contrast_report(rgb: RGB, dominant: RGB | None = None) -> ContrastReport:
     """Contrast report against white, black, and the dominant color.
 
     Args:

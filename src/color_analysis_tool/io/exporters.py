@@ -19,9 +19,17 @@ import secrets
 import stat
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, cast
 
-from .. import __version__
+from .._version import __version__
+from ..color_spaces import (
+    normalize_oklch,
+    rgb_to_lab,
+    rgb_to_oklab,
+    rgb_to_oklch,
+    rgb_to_xyz,
+)
+from ..color_spaces.converter import ColorConverter
 from ..provenance import ProfileRecord, TruncationRecord
 
 if TYPE_CHECKING:
@@ -115,7 +123,7 @@ def _safe_output_stem(name: str) -> str:
     return safe
 
 
-def _oklch_string(oklch: Tuple[float, float, float]) -> str:
+def _oklch_string(oklch: tuple[float, float, float]) -> str:
     """CSS Color 4 oklch() notation for an OkLCh tuple."""
     return f"oklch({oklch[0]} {oklch[1]} {oklch[2]})"
 
@@ -141,7 +149,7 @@ _STAGING_PREFIX = ".color-analysis-"
 _STAGING_SUFFIX = ".tmp"
 
 
-def _existing_mode(target: Path) -> Optional[int]:
+def _existing_mode(target: Path) -> int | None:
     """Return the permission bits of an existing destination, or None."""
     try:
         return stat.S_IMODE(target.stat().st_mode)
@@ -149,7 +157,7 @@ def _existing_mode(target: Path) -> Optional[int]:
         return None
 
 
-def _create_staging_file(directory: Path, mode: int) -> Tuple[int, str]:
+def _create_staging_file(directory: Path, mode: int) -> tuple[int, str]:
     """Create a uniquely named staging file in directory.
 
     The file is opened with the supplied permission bits so the kernel
@@ -179,40 +187,77 @@ def _create_staging_file(directory: Path, mode: int) -> Tuple[int, str]:
         return fd, str(path)
 
 
-def _write_texts_atomic(files: List[Tuple[Path, str]]) -> None:
-    """Write several text files, staging them before replacing targets.
+def _restore_original(target: Path, content: bytes | None, mode: int | None) -> None:
+    """Restore one original target or remove a new target during rollback.
+
+    Args:
+        target: Destination path to restore.
+        content: Original bytes, or None when the target did not exist.
+        mode: Original permission bits, when the target existed.
+    """
+    if content is None:
+        target.unlink(missing_ok=True)
+        return
+    existing_mode = cast(int, mode)
+    fd, tmp_name = _create_staging_file(target.parent, existing_mode)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.chmod(tmp_name, existing_mode)
+        os.replace(tmp_name, target)
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
+
+
+def _write_texts_atomic(files: list[tuple[Path, str]]) -> dict[Path, str]:
+    """Write related text files as one recoverable transaction.
 
     Existing destinations keep their permission bits during staging and
     after replacement, so a private report is never staged with broader
-    access; new files respect the process umask. Staging files are created
-    with a bounded name, and content is written with LF line endings
-    unchanged on every platform.
+    access; new files respect the process umask. Original bytes are retained
+    so replaced targets can be restored if a later replacement fails.
 
     Args:
         files: Pairs of destination path and text content.
 
+    Returns:
+        SHA-256 hex digests of the UTF-8 bytes written, keyed by destination.
+
     Raises:
-        OSError: If staging or replacing any file fails.
+        OSError: If staging, replacement, or rollback fails.
     """
-    staged: List[Tuple[str, Path]] = []
+    staged: list[tuple[str, Path]] = []
+    modes: dict[Path, int | None] = {}
+    originals: dict[Path, bytes | None] = {}
+    replaced: list[Path] = []
+    checksums: dict[Path, str] = {}
     try:
         for target, content in files:
             mode = _existing_mode(target)
+            modes[target] = mode
             fd, tmp_name = _create_staging_file(target.parent, mode if mode is not None else 0o666)
             staged.append((tmp_name, target))
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(content)
             if mode is not None:
                 os.chmod(tmp_name, mode)
+            checksums[target] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        for _tmp_name, target in staged:
+            originals[target] = target.read_bytes() if modes[target] is not None else None
         for tmp_name, target in staged:
             os.replace(tmp_name, target)
+            replaced.append(target)
     except BaseException:
+        for target in reversed(replaced):
+            _restore_original(target, originals[target], modes[target])
+        raise
+    finally:
         for tmp_name, _target in staged:
             Path(tmp_name).unlink(missing_ok=True)
-        raise
+    return checksums
 
 
-def _wcag_entry(contrast: "ContrastAgainst") -> Dict[str, object]:
+def _wcag_entry(contrast: ContrastAgainst) -> dict[str, object]:
     """WCAG 2.2 fields of one contrast measurement as a JSON-ready dict."""
     return {
         "ratio": contrast.wcag_ratio,
@@ -221,7 +266,7 @@ def _wcag_entry(contrast: "ContrastAgainst") -> Dict[str, object]:
     }
 
 
-def _wcag_json(report: "ContrastReport") -> Dict[str, object]:
+def _wcag_json(report: ContrastReport) -> dict[str, object]:
     """WCAG 2.2 contrast report as a JSON-ready dict."""
     return {
         "on_white": _wcag_entry(report.on_white),
@@ -230,7 +275,7 @@ def _wcag_json(report: "ContrastReport") -> Dict[str, object]:
     }
 
 
-def _apca_json(report: "ContrastReport") -> Dict[str, object]:
+def _apca_json(report: ContrastReport) -> dict[str, object]:
     """APCA Lc values as a JSON-ready dict, labeled experimental.
 
     APCA is a candidate method for future WCAG versions, not a WCAG 2.2
@@ -243,7 +288,7 @@ def _apca_json(report: "ContrastReport") -> Dict[str, object]:
     }
 
 
-def _contrast_dataframe_fields(contrast: Optional["ContrastReport"]) -> Dict[str, object]:
+def _contrast_dataframe_fields(contrast: ContrastReport | None) -> dict[str, object]:
     """Flatten a contrast report into DataFrame cell values."""
     if contrast is None:
         return {
@@ -265,15 +310,13 @@ def _contrast_dataframe_fields(contrast: Optional["ContrastReport"]) -> Dict[str
     }
 
 
-def _dataframe_row(color: "ColorInfo") -> Dict[str, object]:
+def _dataframe_row(color: ColorInfo) -> dict[str, object]:
     """Build one DataFrame row from a ColorInfo entry."""
-    from .. import color_spaces
-
-    oklab = color_spaces.rgb_to_oklab(color.rgb)
+    oklab = rgb_to_oklab(color.rgb)
     oklch = color.oklch
-    lab = color_spaces.rgb_to_lab(color.rgb)
-    xyz = color_spaces.rgb_to_xyz(color.rgb)
-    row: Dict[str, object] = {
+    lab = rgb_to_lab(color.rgb)
+    xyz = rgb_to_xyz(color.rgb)
+    row: dict[str, object] = {
         "hex": color.hex,
         "rgb_r": color.rgb[0],
         "rgb_g": color.rgb[1],
@@ -301,7 +344,7 @@ def _dataframe_row(color: "ColorInfo") -> Dict[str, object]:
 
 
 def _effective_run_configuration(
-    image_info: "ImageInfo", sort_by: str, truncated_from: Optional[int]
+    image_info: ImageInfo, sort_by: str, truncated_from: int | None
 ) -> RunConfiguration:
     """Return the run configuration with export-time sort and truncation."""
     truncation = (
@@ -313,8 +356,8 @@ def _effective_run_configuration(
 
 
 def _run_configuration_dict(
-    image_info: "ImageInfo", sort_by: str, truncated_from: Optional[int]
-) -> Dict[str, object]:
+    image_info: ImageInfo, sort_by: str, truncated_from: int | None
+) -> dict[str, object]:
     """Return the run configuration as a JSON-ready dictionary."""
     return _effective_run_configuration(image_info, sort_by, truncated_from).to_dict()
 
@@ -339,8 +382,8 @@ def _run_configuration_summary(configuration: RunConfiguration) -> str:
 
 
 def _provenance_records(
-    image_info: "ImageInfo", sort_by: str, truncated_from: Optional[int] = None
-) -> Dict[str, object]:
+    image_info: ImageInfo, sort_by: str, truncated_from: int | None = None
+) -> dict[str, object]:
     """Return profile and run-configuration provenance as JSON-ready dicts."""
     return {
         "input_profile": image_info.input_profile.to_dict(),
@@ -349,7 +392,7 @@ def _provenance_records(
     }
 
 
-def _analysis_dataframe(image_info: "ImageInfo", sort_by: str) -> "pd.DataFrame":
+def _analysis_dataframe(image_info: ImageInfo, sort_by: str) -> pd.DataFrame:
     """Return the palette as a DataFrame with one row per color.
 
     pandas is imported lazily so the base install keeps Pillow and tqdm as
@@ -388,13 +431,14 @@ def _analysis_dataframe(image_info: "ImageInfo", sort_by: str) -> "pd.DataFrame"
 
 
 def save_analysis(
-    output_dir: Union[str, Path],
+    output_dir: str | Path,
     image_info: ImageInfo,
-    sort_by: Optional[str] = None,
+    sort_by: str | None = None,
     output_format: str = "txt",
-    input_base: Optional[Path] = None,
-    file_path: Optional[Path] = None,
-) -> Optional["pd.DataFrame"]:
+    input_base: Path | None = None,
+    file_path: Path | None = None,
+    _output_checksums: dict[Path, str] | None = None,
+) -> pd.DataFrame | None:
     """Save analysis results to a file or return a DataFrame.
 
     Args:
@@ -418,6 +462,9 @@ def save_analysis(
         file_path: Original file path; used with input_base to compute
             the relative subdirectory for output.
 
+        _output_checksums: Internal mapping populated with output SHA-256
+            digests for batch manifests.
+
     Returns:
         A pandas DataFrame for output_format='dataframe'; otherwise None.
 
@@ -439,7 +486,7 @@ def save_analysis(
 
     # Safety valve: bound file exporter output even for unbounded analyses
     # (max_colors=0 on a high-color image)
-    truncated_from: Optional[int] = None
+    truncated_from: int | None = None
     if len(image_info.colors) > MAX_OUTPUT_COLORS:
         truncated_from = len(image_info.colors)
         logger.warning(
@@ -463,11 +510,13 @@ def save_analysis(
     stem = f"{_safe_output_stem(image_info.filename)}_analysis"
 
     if output_format == "json":
-        _save_json(output_dir / f"{stem}.json", image_info, sort_by, truncated_from)
+        checksums = _save_json(output_dir / f"{stem}.json", image_info, sort_by, truncated_from)
     elif output_format == "css":
-        _save_css(output_dir, image_info, sort_by, truncated_from)
+        checksums = _save_css(output_dir, image_info, sort_by, truncated_from)
     else:
-        _save_txt(output_dir / f"{stem}.txt", image_info, sort_by, truncated_from)
+        checksums = _save_txt(output_dir / f"{stem}.txt", image_info, sort_by, truncated_from)
+    if _output_checksums is not None:
+        _output_checksums.update(checksums)
     return None
 
 
@@ -475,8 +524,8 @@ def _save_txt(
     output_file: Path,
     image_info: ImageInfo,
     sort_by: str,
-    truncated_from: Optional[int] = None,
-) -> None:
+    truncated_from: int | None = None,
+) -> dict[Path, str]:
     """Write the analysis as a plain text report.
 
     Args:
@@ -502,7 +551,7 @@ def _save_txt(
 
     if truncated_from:
         lines.append(
-            f"Note: truncated to the first {MAX_OUTPUT_COLORS} " f"of {truncated_from} colors."
+            f"Note: truncated to the first {MAX_OUTPUT_COLORS} of {truncated_from} colors."
         )
 
     lines.append("")
@@ -549,16 +598,17 @@ def _save_txt(
                 for harmony_color in harmony_colors:
                     lines.append(f"      RGB{harmony_color}")
 
-    _write_texts_atomic([(output_file, "\n".join(lines) + "\n")])
+    checksums = _write_texts_atomic([(output_file, "\n".join(lines) + "\n")])
     logger.info(f"Analysis saved to {output_file}")
+    return checksums
 
 
 def _save_json(
     output_file: Path,
     image_info: ImageInfo,
     sort_by: str,
-    truncated_from: Optional[int] = None,
-) -> None:
+    truncated_from: int | None = None,
+) -> dict[Path, str]:
     """Write the analysis as a JSON document.
 
     Args:
@@ -569,7 +619,7 @@ def _save_json(
         truncated_from: When set, the original color count before
             truncation; recorded in the run configuration truncation record.
     """
-    data: Dict[str, object] = {
+    data: dict[str, object] = {
         "schema_version": ANALYSIS_SCHEMA_VERSION,
         "software_version": __version__,
         "filename": image_info.filename,
@@ -591,16 +641,17 @@ def _save_json(
             for c in image_info.colors
         ],
     }
-    _write_texts_atomic([(output_file, json.dumps(data, indent=2))])
+    checksums = _write_texts_atomic([(output_file, json.dumps(data, indent=2))])
     logger.info(f"Analysis saved to {output_file}")
+    return checksums
 
 
 def _save_css(
     output_dir: Path,
     image_info: ImageInfo,
     sort_by: str,
-    truncated_from: Optional[int] = None,
-) -> None:
+    truncated_from: int | None = None,
+) -> dict[Path, str]:
     """Save palette as CSS custom properties, W3C Design Tokens, and Tailwind v4 theme.
 
     Three files are written to output_dir:
@@ -615,11 +666,6 @@ def _save_css(
         truncated_from: When set, the original color count before
             truncation; a note is recorded in all three files.
     """
-    # Deferred import: analyzer imports this module for delegation, so
-    # importing analyzer here at module level would be circular
-    from .. import color_spaces
-    from ..color_spaces.converter import ColorConverter
-
     stem = _safe_output_stem(image_info.filename)
     colors = image_info.colors
     input_profile = _profile_label(image_info.input_profile)
@@ -632,46 +678,45 @@ def _save_css(
     ]
     if truncated_from:
         css_lines.append(
-            f"/* Note: truncated to the first {MAX_OUTPUT_COLORS} " f"of {truncated_from} colors */"
+            f"/* Note: truncated to the first {MAX_OUTPUT_COLORS} of {truncated_from} colors */"
         )
     css_lines.append(":root {")
     for idx, color in enumerate(colors, 1):
         r, g, b = color.rgb
         css_lines.append(
-            f"  --color-{idx}: {color.hex};  " f"/* RGB({r}, {g}, {b}) | {color.weight}% */"
+            f"  --color-{idx}: {color.hex};  /* RGB({r}, {g}, {b}) | {color.weight}% */"
         )
         css_lines.append(f"  --color-{idx}-oklch: {_oklch_string(color.oklch)};")
         if color.contrast:
             css_lines.append(
-                f"  --color-{idx}-contrast-on-white: " f"{color.contrast.on_white.wcag_ratio};"
+                f"  --color-{idx}-contrast-on-white: {color.contrast.on_white.wcag_ratio};"
             )
             css_lines.append(
-                f"  --color-{idx}-contrast-on-black: " f"{color.contrast.on_black.wcag_ratio};"
+                f"  --color-{idx}-contrast-on-black: {color.contrast.on_black.wcag_ratio};"
             )
     if image_info.dominant_color:
         css_lines.append(
-            f"  --color-dominant: " f"{ColorConverter.rgb_to_hex(image_info.dominant_color)};"
+            f"  --color-dominant: {ColorConverter.rgb_to_hex(image_info.dominant_color)};"
         )
         css_lines.append(
             f"  --color-dominant-oklch: "
-            f"{_oklch_string(color_spaces.normalize_oklch(color_spaces.rgb_to_oklch(image_info.dominant_color)))};"
+            f"{_oklch_string(normalize_oklch(rgb_to_oklch(image_info.dominant_color)))};"
         )
     css_lines.append("}")
     css_file = output_dir / f"{stem}_tokens.css"
 
     # --- W3C Design Token Community Group format -----------------------
     # Spec: https://design-tokens.github.io/community-group/format/
-    token_dict: Dict[str, object] = {}
+    token_dict: dict[str, object] = {}
     for idx, color in enumerate(colors, 1):
-        token: Dict[str, object] = {
+        token: dict[str, object] = {
             "$type": "color",
             "$value": color.hex,
             "$description": (
-                f"RGB({color.rgb[0]}, {color.rgb[1]}, {color.rgb[2]}) | "
-                f"{color.weight}% of image"
+                f"RGB({color.rgb[0]}, {color.rgb[1]}, {color.rgb[2]}) | {color.weight}% of image"
             ),
         }
-        extensions: Dict[str, object] = {"oklch": _oklch_string(color.oklch)}
+        extensions: dict[str, object] = {"oklch": _oklch_string(color.oklch)}
         if color.contrast:
             extensions["wcag"] = _wcag_json(color.contrast)
             extensions["apca"] = _apca_json(color.contrast)
@@ -683,7 +728,7 @@ def _save_css(
             "$value": ColorConverter.rgb_to_hex(image_info.dominant_color),
             "$description": "Highest-weight color in the image",
         }
-    metadata: Dict[str, object] = {
+    metadata: dict[str, object] = {
         "source": stem,
         **_provenance_records(image_info, sort_by, truncated_from),
     }
@@ -708,22 +753,22 @@ def _save_css(
     ]
     if truncated_from:
         tw_lines.append(
-            f"/* Note: truncated to the first {MAX_OUTPUT_COLORS} " f"of {truncated_from} colors */"
+            f"/* Note: truncated to the first {MAX_OUTPUT_COLORS} of {truncated_from} colors */"
         )
     tw_lines.append("@theme {")
     for idx, color in enumerate(colors, 1):
         tw_lines.append(
-            f"  --color-{tw_key}-{idx}: {_oklch_string(color.oklch)};  " f"/* {color.weight}% */"
+            f"  --color-{tw_key}-{idx}: {_oklch_string(color.oklch)};  /* {color.weight}% */"
         )
     if image_info.dominant_color:
         tw_lines.append(
             f"  --color-{tw_key}-dominant: "
-            f"{_oklch_string(color_spaces.normalize_oklch(color_spaces.rgb_to_oklch(image_info.dominant_color)))};"
+            f"{_oklch_string(normalize_oklch(rgb_to_oklch(image_info.dominant_color)))};"
         )
     tw_lines.append("}")
     tw_file = output_dir / f"{stem}_tailwind.css"
 
-    _write_texts_atomic(
+    checksums = _write_texts_atomic(
         [
             (css_file, "\n".join(css_lines)),
             (tokens_file, json.dumps(tokens_wrapper, indent=2)),
@@ -733,3 +778,4 @@ def _save_css(
     logger.info(f"CSS tokens saved to {css_file}")
     logger.info(f"Design tokens saved to {tokens_file}")
     logger.info(f"Tailwind theme saved to {tw_file}")
+    return checksums

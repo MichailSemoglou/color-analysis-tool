@@ -28,37 +28,33 @@ Basic Usage:
 For more information, visit: https://github.com/MichailSemoglou/color-analysis-tool
 """
 
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _version
-
-try:
-    # Single source of truth: the [project] version in pyproject.toml
-    __version__ = _version("color-analysis-tool")
-except PackageNotFoundError:  # pragma: no cover - bare source checkout
-    __version__ = "unknown"
-
-__author__ = "Michail Semoglou"
-__license__ = "MIT"
-
+from ._version import __version__
 from .analyzer import (
+    BatchOutcome,
     BatchResult,
     ColorConverter,
     ColorHarmony,
     ColorInfo,
     ImageAnalyzer,
     ImageInfo,
+    OutputChecksum,
     RunConfiguration,
 )
 from .provenance import ProfileRecord, TruncationRecord
 
+__author__ = "Michail Semoglou"
+__license__ = "MIT"
+
 __all__ = [
     "__version__",
+    "BatchOutcome",
     "BatchResult",
     "ColorInfo",
     "ImageInfo",
     "ColorConverter",
     "ColorHarmony",
     "ImageAnalyzer",
+    "OutputChecksum",
     "ProfileRecord",
     "RunConfiguration",
     "TruncationRecord",

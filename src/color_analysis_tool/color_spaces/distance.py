@@ -14,8 +14,8 @@ References:
         https://doi.org/10.1002/col.22131
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Tuple
 
 from .cam16 import (
     SRGB_VIEWING_CONDITIONS,
@@ -49,10 +49,10 @@ class DistanceMetric:
     """
 
     name: str
-    from_rgb: Callable[[RGB], Tuple[float, float, float]]
-    from_oklab: Callable[[OKLab], Tuple[float, float, float]]
+    from_rgb: Callable[[RGB], tuple[float, float, float]]
+    from_oklab: Callable[[OKLab], tuple[float, float, float]]
     delta: Callable[
-        [Tuple[float, float, float], Tuple[float, float, float]],
+        [tuple[float, float, float], tuple[float, float, float]],
         float,
     ]
 

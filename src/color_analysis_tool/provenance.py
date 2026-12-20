@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Dict, Optional
 
 
 @dataclass(frozen=True)
@@ -29,7 +28,7 @@ class ProfileRecord:
 
     display_name: str
     source: str
-    sha256: Optional[str] = None
+    sha256: str | None = None
 
     def __post_init__(self) -> None:
         """Reject unknown profile sources and malformed SHA-256 digests.
@@ -46,7 +45,7 @@ class ProfileRecord:
         if self.sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", self.sha256) is None:
             raise ValueError("sha256 must be a lowercase 64-character hex digest")
 
-    def to_dict(self) -> Dict[str, object]:
+    def to_dict(self) -> dict[str, object]:
         """Return the record as a JSON-ready dictionary."""
         return {
             "display_name": self.display_name,
@@ -67,7 +66,7 @@ class TruncationRecord:
     limit: int
     original_count: int
 
-    def to_dict(self) -> Dict[str, int]:
+    def to_dict(self) -> dict[str, int]:
         """Return the record as a JSON-ready dictionary."""
         return {"limit": self.limit, "original_count": self.original_count}
 

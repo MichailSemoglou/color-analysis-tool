@@ -1,13 +1,14 @@
 """Pixel counting and quantization helpers for image palette extraction."""
 
 from collections import Counter
-from typing import Iterable, Tuple, cast
+from collections.abc import Iterable
+from typing import cast
 
 from PIL import Image
 
 from ..color_spaces.core import RGB
 
-RGBA = Tuple[int, int, int, int]
+RGBA = tuple[int, int, int, int]
 
 
 def _count_visible_rgb(image: Image.Image) -> "Counter[RGB]":

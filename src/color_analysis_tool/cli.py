@@ -9,8 +9,8 @@ Usage:
                    [--extractor {perceptual,legacy}]
                    [--harmony-engine {oklch,hsv_legacy}]
                    [--input-profile PATH] [--cmyk-profile PATH]
-                   [--cmyk-method {icc,device_naive}] [--verify-sources]
-                   [input] [output]
+                   [--cmyk-method {icc,device_naive}] [--fail-fast]
+                   [--verify-sources] [input] [output]
 
 Examples:
     color-analysis image.jpg output/
@@ -25,7 +25,6 @@ import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import Union
 
 from .analyzer import ImageAnalyzer
 from .verification import format_verification_report, verify_sources
@@ -34,22 +33,23 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 
-def main() -> None:
-    """Main entry point for the CLI."""
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="color-analysis",
         description="Deterministic, color-managed color analysis for computational color research",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  color-analysis image.jpg output/                  Analyze single image
-  color-analysis images/ output/                    Batch process directory
-  color-analysis image.jpg output/ -s hue           Sort by hue
-  color-analysis image.jpg output/ -c 32            Reduce to 32 colors
-  color-analysis image.jpg output/ -f json          Output as JSON
-  color-analysis images/ output/ -c 64 -f json -v   Full options
+  color-analysis image.jpg output/                      Analyze single image
+  color-analysis images/ output/                        Batch process directory
+  color-analysis image.jpg output/ -s hue               Sort by hue
+  color-analysis image.jpg output/ -c 32                Reduce to 32 colors
+  color-analysis image.jpg output/ -f json              Output as JSON
+  color-analysis images/ output/ -c 64 -f json -v       Full options
+  color-analysis images/ output/ --fail-fast            Stop after first failure
   color-analysis image.jpg output/ --extractor legacy   v1 extraction pipeline
-  color-analysis --verify-sources                Rerun reference checks
+  color-analysis --verify-sources                       Rerun reference checks
 
 For more information, visit: https://github.com/MichailSemoglou/color-analysis-tool
         """,
@@ -80,7 +80,7 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         metavar="N",
         help=(
             "Reduce the image to at most N colors (1-256) before analysis. "
-            "Produces a clean, meaningful palette and speeds up processing. "
+            "Produces a bounded palette for downstream analysis. "
             "0 disables palette reduction; 'auto' (default) bounds the "
             "palette automatically"
         ),
@@ -146,7 +146,12 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         choices=["icc", "device_naive"],
         default="icc",
         dest="cmyk_method",
-        help=("CMYK conversion method (default: icc). " "'device_naive' reproduces the v1 formula"),
+        help=("CMYK conversion method (default: icc). 'device_naive' reproduces the v1 formula"),
+    )
+    parser.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Stop a batch after its first failure and mark remaining supported images as skipped",
     )
     parser.add_argument(
         "--verify-sources",
@@ -159,8 +164,95 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
     parser.add_argument("-v", "--verbose", help="Enable verbose logging", action="store_true")
     parser.add_argument("--version", action="version", version=f"%(prog)s {_get_version()}")
 
-    args = parser.parse_args()
+    return parser
 
+
+def _parse_colors(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int | str:
+    """Validate paths and parse the palette-size option."""
+    missing = [
+        name for name, value in (("input", args.input), ("output", args.output)) if value is None
+    ]
+    if missing:
+        parser.error(f"the following arguments are required: {', '.join(missing)}")
+    if args.colors == "auto":
+        return "auto"
+    try:
+        colors = int(args.colors)
+    except ValueError:
+        parser.error("--colors must be 'auto' or an integer between 0 and 256")
+    if not 0 <= colors <= 256:
+        parser.error("--colors must be 'auto' or an integer between 0 and 256")
+    return colors
+
+
+def _run_single(
+    args: argparse.Namespace,
+    analyzer: ImageAnalyzer,
+    colors: int | str,
+) -> None:
+    """Analyze and save one image."""
+    logger.info(f"Analyzing single file: {args.input}")
+    image_info = analyzer.analyze_image(
+        args.input,
+        sort_by=args.sort,
+        max_colors=colors,
+        extractor=args.extractor,
+        harmony_engine=args.harmony_engine,
+        cmyk_profile=args.cmyk_profile,
+        cmyk_method=args.cmyk_method,
+        input_profile=args.input_profile,
+    )
+    if image_info is None:
+        logger.error("Failed to analyze image")
+        sys.exit(1)
+    analyzer.save_analysis(
+        args.output,
+        image_info,
+        sort_by=args.sort,
+        output_format=args.output_format,
+    )
+    logger.info("Analysis complete!")
+
+
+def _run_batch(
+    args: argparse.Namespace,
+    analyzer: ImageAnalyzer,
+    colors: int | str,
+) -> None:
+    """Analyze a directory and enforce batch exit semantics."""
+    logger.info(f"Batch processing directory: {args.input}")
+    result = analyzer.batch_process(
+        args.input,
+        args.output,
+        sort_by=args.sort,
+        max_colors=colors,
+        output_format=args.output_format,
+        extractor=args.extractor,
+        harmony_engine=args.harmony_engine,
+        cmyk_profile=args.cmyk_profile,
+        cmyk_method=args.cmyk_method,
+        input_profile=args.input_profile,
+        fail_fast=args.fail_fast,
+    )
+    if result.failed:
+        logger.error(
+            f"Batch processing failed for {len(result.failed)} of {result.total} images; "
+            f"{result.skipped} skipped"
+        )
+        sys.exit(1)
+    if result.total == 0:
+        logger.error("No supported images found for batch processing")
+        sys.exit(1)
+    logger.info(
+        f"Batch processing complete! ({result.succeeded} of {result.total} images; "
+        f"{result.skipped} skipped)"
+    )
+
+
+def main() -> None:
+    """Main entry point for the CLI."""
+    parser = _build_parser()
+    args = parser.parse_args()
     if args.verify_sources:
         results = verify_sources()
         print(format_verification_report(results))
@@ -168,75 +260,16 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
             sys.exit(1)
         return
 
-    missing = [
-        name for name, value in (("input", args.input), ("output", args.output)) if value is None
-    ]
-    if missing:
-        parser.error(f"the following arguments are required: {', '.join(missing)}")
-
-    if args.colors == "auto":
-        colors: Union[int, str] = "auto"
-    else:
-        try:
-            colors = int(args.colors)
-        except ValueError:
-            parser.error("--colors must be 'auto' or an integer between 0 and 256")
-        if not 0 <= colors <= 256:
-            parser.error("--colors must be 'auto' or an integer between 0 and 256")
-
+    colors = _parse_colors(args, parser)
     if args.verbose:
         logger.setLevel(logging.DEBUG)
         logging.getLogger("color_analysis_tool").setLevel(logging.DEBUG)
-
     analyzer = ImageAnalyzer()
-
     try:
         if args.input.is_file():
-            logger.info(f"Analyzing single file: {args.input}")
-            image_info = analyzer.analyze_image(
-                args.input,
-                sort_by=args.sort,
-                max_colors=colors,
-                extractor=args.extractor,
-                harmony_engine=args.harmony_engine,
-                cmyk_profile=args.cmyk_profile,
-                cmyk_method=args.cmyk_method,
-                input_profile=args.input_profile,
-            )
-            if image_info:
-                analyzer.save_analysis(
-                    args.output,
-                    image_info,
-                    sort_by=args.sort,
-                    output_format=args.output_format,
-                )
-                logger.info("Analysis complete!")
-            else:
-                logger.error("Failed to analyze image")
-                sys.exit(1)
+            _run_single(args, analyzer, colors)
         elif args.input.is_dir():
-            logger.info(f"Batch processing directory: {args.input}")
-            result = analyzer.batch_process(
-                args.input,
-                args.output,
-                sort_by=args.sort,
-                max_colors=colors,
-                output_format=args.output_format,
-                extractor=args.extractor,
-                harmony_engine=args.harmony_engine,
-                cmyk_profile=args.cmyk_profile,
-                cmyk_method=args.cmyk_method,
-                input_profile=args.input_profile,
-            )
-            if result.failed:
-                logger.error(
-                    f"Batch processing failed for {len(result.failed)} " f"of {result.total} images"
-                )
-                sys.exit(1)
-            if result.total == 0:
-                logger.error("No supported images found for batch processing")
-                sys.exit(1)
-            logger.info(f"Batch processing complete! ({result.succeeded} of {result.total} images)")
+            _run_batch(args, analyzer, colors)
         else:
             logger.error(f"Invalid input path: {args.input}")
             sys.exit(1)
