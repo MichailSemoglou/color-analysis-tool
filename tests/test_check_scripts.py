@@ -1,14 +1,26 @@
 """Tests for local quality-check scripts."""
 
+import importlib.util
 import io
 import sys
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 
-import scripts.check as check_script
-import scripts.check_dist as check_dist
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check_script = _load_script("check")
+check_dist = _load_script("check_dist")
 
 
 def test_full_gate_accepts_no_arguments(monkeypatch):
