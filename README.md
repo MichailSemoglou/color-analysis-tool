@@ -26,7 +26,7 @@ The Image Color Analysis Tool addresses this gap with a documented, deterministi
 
 ## Related projects
 
-color-analysis-tool is a research instrument for computational color science. CIEDE2000 (Sharma, Wu, and Dalal 2005) serves as the default color-difference formula, and CAM16-UCS (Li et al. 2017) is available under declared viewing conditions. Palette extraction clusters in OKLab (Ottosson 2020) and is deterministic by construction. Accessibility reports pair WCAG 2.2 contrast with experimental APCA Lc values. Each method is documented against its primary source. `color-analysis --verify-sources` reruns the published CIEDE2000, OKLab, WCAG 2.2, and APCA-W3 reference checks, so results can be replicated and checked. The tool also computes OkLCh harmonies, computes CMYK through ICC profiles (FOGRA39 by default), and exports W3C Design Tokens, CSS custom properties, and Tailwind CSS v4 `@theme`. For interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client), see [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project built for design teams.
+color-analysis-tool is a research instrument for computational color science. Hosted or interactive designer workflows belong to [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project for design teams. ChromaSpec provides interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client).
 
 ## Features
 
