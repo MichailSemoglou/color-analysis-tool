@@ -26,7 +26,7 @@ The Image Color Analysis Tool addresses this gap with a documented, deterministi
 
 ## Related projects
 
-color-analysis-tool is a research instrument for computational color science. Hosted or interactive designer workflows belong to [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project for design teams. ChromaSpec provides interactive palette work, theme suggestions, PDF swatch reports, SVG input, and a hosted workflow (REST API, web interface, TypeScript client).
+color-analysis-tool is a research instrument for computational color science. Designer workflows belong to [ChromaSpec](https://github.com/MichailSemoglou/chromaspec), the sister project for design teams. ChromaSpec provides palette extraction and analysis, theme suggestions, PDF swatch reports, and SVG input. Its features are reachable from Python, the command line, a web interface, a REST API, and the TypeScript client.
 
 ## Features
 
