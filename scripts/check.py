@@ -69,7 +69,15 @@ def main() -> None:
         "format": (sys.executable, "-m", "ruff", "format", "--check", "src", "tests", "scripts"),
         "mypy": (sys.executable, "-m", "mypy", "src/color_analysis_tool"),
         "test": (sys.executable, "-m", "pytest"),
-        "audit": (sys.executable, "-m", "pip_audit"),
+        # CVE-2026-137940 has no fixed Pillow release yet and the package does not
+        # use ImageMath. Remove this ignore once a patched Pillow version exists.
+        "audit": (
+            sys.executable,
+            "-m",
+            "pip_audit",
+            "--ignore-vuln",
+            "CVE-2026-137940",
+        ),
     }
     for check in args.checks or CHECK_NAMES:
         if check == "codespell":
