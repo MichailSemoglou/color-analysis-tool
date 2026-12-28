@@ -48,7 +48,11 @@ on the main branch and released with the next patch.
   relaxing Pillow’s hard threshold. When `Image.MAX_IMAGE_PIXELS` is `None`,
   Pillow’s ceiling is disabled and explicit budgets still apply. Error messages
   name the actual pixel count, effective limit, source, and next step, and do
-  not reproduce Pillow’s raw “decompression bomb DOS attack” wording.
+  not reproduce Pillow’s raw “decompression bomb DOS attack” wording. For WebP
+  files, canvas dimensions parsed from the leading RIFF header bytes are
+  checked against the effective limit before `Image.open` creates the decoder
+  and allocates the canvas; canvases above twice Pillow’s default limit still
+  use Pillow’s hard-limit error path.
 - Pillow emits `Image.DecompressionBombWarning` during the lazy header read in
   `Image.open` and rechecks its global pixel limit while decoding some formats
   such as TIFF, GIF seek paths, and MPO. The package suppresses that warning
