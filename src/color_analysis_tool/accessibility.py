@@ -3,7 +3,10 @@
 Two metrics are reported side by side:
 
 - WCAG 2.2 contrast ratio, the normative metric for WCAG 2.2 conformance
-  (SC 1.4.3/1.4.6): AA requires 4.5:1 for normal text, AAA 7:1.
+  (SC 1.4.3/1.4.6): AA requires 4.5:1 for normal text, AAA 7:1. Stored
+  AA and AAA verdicts cover normal text only. The large-text thresholds
+  (AA 3.0:1, AAA 4.5:1; SC 1.4.3, SC 1.4.6) and the non-text threshold
+  (3.0:1; SC 1.4.11) are constants for reference and are not evaluated.
 - APCA (Advanced Perceptual Contrast Algorithm), the candidate contrast
   method under discussion for future WCAG versions. APCA values are
   EXPERIMENTAL: they are not a WCAG conformance criterion, and the
@@ -23,6 +26,15 @@ from .color_spaces.core import _validate_rgb
 # WCAG 2.2 thresholds for normal text (SC 1.4.3, SC 1.4.6)
 WCAG_AA_NORMAL = 4.5
 WCAG_AAA_NORMAL = 7.0
+
+# WCAG 2.2 thresholds for large text (SC 1.4.3, SC 1.4.6) and non-text
+# contrast (SC 1.4.11); constants for reference, not evaluated as verdicts
+WCAG_AA_LARGE = 3.0
+WCAG_AAA_LARGE = 4.5
+WCAG_NON_TEXT = 3.0
+
+# Scope label attached to WCAG fields in structured and tabular output
+WCAG_SCOPE_NORMAL_TEXT = "normal_text"
 
 # Status label attached to APCA output everywhere it appears
 APCA_STATUS = "experimental"

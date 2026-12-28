@@ -45,6 +45,10 @@ logger = logging.getLogger(__name__)
 # Fixed seed for reproducible subsampling and k-means++ initialization
 KMEANS_SEED = 0
 
+# Upper bound on requested clusters; matches the CLI max_colors ceiling
+# so direct callers face the same palette-size ceiling as analysis runs
+MAX_K = 256
+
 # Working-set cap: images with more unique visible colors are reduced to
 # a weighted subsample before fitting (Efraimidis and Spirakis 2006)
 SAMPLE_CAP = 4096
@@ -269,13 +273,15 @@ def extract_palette(
         counts yields an empty list; zero-count entries are ignored.
 
     Raises:
-        ValueError: If k is not an integer of at least 1, if any RGB key
-            does not hold three channel values in 0-255, if any count is
-            not a non-negative integer, or if distance is not a
+        ValueError: If k is not an integer between 1 and MAX_K, if any
+            RGB key does not hold three channel values in 0-255, if any
+            count is not a non-negative integer, or if distance is not a
             supported metric.
     """
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError(f"k must be at least 1, got {k!r}")
+    if k > MAX_K:
+        raise ValueError(f"k must be at most {MAX_K}, got {k!r}")
     get_distance_metric(distance)
 
     for rgb, count in counts.items():

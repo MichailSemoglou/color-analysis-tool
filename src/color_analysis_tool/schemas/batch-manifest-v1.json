@@ -31,6 +31,18 @@
     "options": {
       "$ref": "#/$defs/options"
     },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "summary": {
       "$ref": "#/$defs/summary"
     },
@@ -98,6 +110,56 @@
           "type": ["string", "null"]
         },
         "fail_fast": {
+          "type": "boolean"
+        },
+        "alpha_policy": {
+          "enum": ["visible", "composite"]
+        },
+        "background": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{6}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_pixels": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_memory_mb": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time_budget_seconds": {
+          "oneOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_large_images": {
           "type": "boolean"
         }
       }

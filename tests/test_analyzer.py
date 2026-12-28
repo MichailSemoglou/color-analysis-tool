@@ -1,8 +1,10 @@
 """Core image analysis tests using synthetic in-memory images."""
 
 import json
+import logging
 import subprocess
 import sys
+import warnings
 
 import pytest
 from PIL import Image
@@ -13,14 +15,24 @@ except ImportError:
     pd = None
 
 from color_analysis_tool import (
+    ImageLimitError,
     ProfileRecord,
+    TruncationRecord,
 )
+from color_analysis_tool import analyzer as analyzer_module
+from color_analysis_tool.accessibility import contrast_report
 from color_analysis_tool.analyzer import (
+    _IMAGE_OPEN_LOCK,
     ColorConverter,
     ColorInfo,
     ImageInfo,
+    _effective_pixel_limit,
+    _image_limit_error,
+    _PixelLimit,
+    _translate_decompression_bomb_error,
 )
 from color_analysis_tool.color_spaces.converter import cmyk_profile_record
+from color_analysis_tool.extractors.pixels import _apply_alpha_policy
 
 from .analyzer_support import (
     _make_two_color_image,
@@ -252,6 +264,266 @@ class TestAlphaChannel:
         assert result.dominant_color == (255, 0, 0)
 
 
+class TestCompositeAlphaPolicy:
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_antialiased_edges_composite_over_background(self, analyzer, tmp_path, extractor):
+        # Pillow alpha_composite over opaque white: alpha 128 blends to
+        # (255, 127, 127) and alpha 1 to (255, 254, 254); alpha 0 is excluded.
+        img = Image.new("RGBA", (6, 1))
+        pixels = [
+            (255, 0, 0, 255),
+            (255, 0, 0, 255),
+            (255, 0, 0, 128),
+            (255, 0, 0, 1),
+            (0, 0, 0, 0),
+            (255, 255, 255, 0),
+        ]
+        for x, pixel in enumerate(pixels):
+            img.putpixel((x, 0), pixel)
+        path = tmp_path / "antialiased.png"
+        img.save(path)
+        result = analyzer.analyze_image(
+            path,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="#ffffff",
+        )
+        assert {c.rgb: c.weight for c in result.colors} == {
+            (255, 0, 0): 50.0,
+            (255, 127, 127): 25.0,
+            (255, 254, 254): 25.0,
+        }
+        assert result.dominant_color == (255, 0, 0)
+        assert result.run_configuration.alpha_policy == "composite"
+        assert result.run_configuration.background == "#ffffff"
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_low_alpha_payloads_are_composited(self, analyzer, tmp_path, extractor):
+        # Low-alpha payloads still composite over the declared background.
+        img = Image.new("RGBA", (2, 1))
+        img.putpixel((0, 0), (255, 0, 0, 1))
+        img.putpixel((1, 0), (255, 0, 0, 127))
+        path = tmp_path / "low_alpha.png"
+        img.save(path)
+        result = analyzer.analyze_image(
+            path,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="ffffff",
+        )
+        assert {c.rgb: c.weight for c in result.colors} == {
+            (255, 254, 254): 50.0,
+            (255, 128, 128): 50.0,
+        }
+        assert sum(c.weight for c in result.colors) == pytest.approx(100.0)
+        assert result.dominant_color == (255, 128, 128)
+        assert result.run_configuration.background == "#ffffff"
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_transparent_background_logo_does_not_flood_palette(
+        self, analyzer, tmp_path, extractor
+    ):
+        # 80 fully transparent white pixels, 12 opaque blue, 8 half-alpha blue.
+        img = Image.new("RGBA", (10, 10), (255, 255, 255, 0))
+        coordinates = [(x, y) for y in range(10) for x in range(10)]
+        for x, y in coordinates[:12]:
+            img.putpixel((x, y), (0, 0, 255, 255))
+        for x, y in coordinates[12:20]:
+            img.putpixel((x, y), (0, 0, 255, 128))
+        path = tmp_path / "logo.png"
+        img.save(path)
+        result = analyzer.analyze_image(
+            path,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="#ffffff",
+        )
+        assert {c.rgb: c.weight for c in result.colors} == {
+            (0, 0, 255): 60.0,
+            (127, 127, 255): 40.0,
+        }
+        assert (255, 255, 255) not in {c.rgb for c in result.colors}
+        assert sum(c.weight for c in result.colors) == pytest.approx(100.0)
+        assert result.dominant_color == (0, 0, 255)
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_same_rgb_different_alpha_splits_under_composite(self, analyzer, tmp_path, extractor):
+        # Unlike the visible policy, differing alpha blends to distinct RGB values.
+        img = Image.new("RGBA", (10, 10), (255, 0, 0, 255))
+        for y in range(6, 10):
+            for x in range(10):
+                img.putpixel((x, y), (255, 0, 0, 128))
+        path = tmp_path / "split_alpha.png"
+        img.save(path)
+        result = analyzer.analyze_image(
+            path,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="#ffffff",
+        )
+        assert {c.rgb: c.weight for c in result.colors} == {
+            (255, 0, 0): 60.0,
+            (255, 127, 127): 40.0,
+        }
+        assert result.dominant_color == (255, 0, 0)
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_fully_transparent_image_stays_empty_under_composite(
+        self, analyzer, fully_transparent_image, extractor
+    ):
+        result = analyzer.analyze_image(
+            fully_transparent_image,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="#ffffff",
+        )
+        assert result.colors == []
+        assert result.dominant_color is None
+        assert result.run_configuration.alpha_policy == "composite"
+        assert result.run_configuration.background == "#ffffff"
+
+    def test_legacy_quantization_uses_composited_pixels(self, analyzer, tmp_path):
+        # 8x8 red ramp with row alpha 32..255. Pillow alpha_composite over
+        # white produces the reference RGB image; median-cut must cluster
+        # those blended colors rather than the raw RGB payload.
+        img = Image.new("RGBA", (8, 8))
+        for y, alpha in enumerate([32, 64, 96, 128, 160, 192, 224, 255]):
+            for x in range(8):
+                img.putpixel((x, y), (255, 0, 0, alpha))
+        source = tmp_path / "alpha_ramp.png"
+        img.save(source)
+        composited = Image.alpha_composite(
+            Image.new("RGBA", img.size, (255, 255, 255, 255)), img
+        ).convert("RGB")
+        opaque = tmp_path / "opaque_ramp.png"
+        composited.save(opaque)
+
+        composite = analyzer.analyze_image(
+            source,
+            extractor="legacy",
+            max_colors=2,
+            alpha_policy="composite",
+            background="#ffffff",
+        )
+        reference = analyzer.analyze_image(opaque, extractor="legacy", max_colors=2)
+        visible = analyzer.analyze_image(source, extractor="legacy", max_colors=2)
+
+        assert {c.rgb: c.weight for c in composite.colors} == {
+            c.rgb: c.weight for c in reference.colors
+        }
+        assert {c.rgb: c.weight for c in composite.colors} == {
+            (255, 159, 159): 62.5,
+            (255, 31, 31): 37.5,
+        }
+        assert all(c.rgb[1] > 0 and c.rgb[2] > 0 for c in composite.colors)
+        assert composite.run_configuration.alpha_policy == "composite"
+        assert {c.rgb for c in visible.colors} == {(255, 0, 0)}
+
+    def test_contrast_is_computed_after_compositing(self, analyzer, tmp_path):
+        img = Image.new("RGBA", (5, 5), (0, 0, 255, 128))
+        path = tmp_path / "semi_blue.png"
+        img.save(path)
+        visible = analyzer.analyze_image(path)
+        composite = analyzer.analyze_image(path, alpha_policy="composite", background="#ffffff")
+
+        assert visible.colors[0].rgb == (0, 0, 255)
+        assert composite.colors[0].rgb == (127, 127, 255)
+        assert composite.colors[0].hex == "#7f7fff"
+        assert composite.colors[0].contrast == contrast_report((127, 127, 255), (127, 127, 255))
+        assert composite.colors[0].contrast != visible.colors[0].contrast
+        assert composite.colors[0].contrast.on_white.wcag_ratio == pytest.approx(3.29, abs=0.01)
+        assert composite.colors[0].contrast.on_black.wcag_ratio == pytest.approx(6.38, abs=0.01)
+        assert composite.colors[0].contrast.on_white.apca_lc == pytest.approx(60.0, abs=0.1)
+        assert composite.colors[0].contrast.on_black.apca_lc == pytest.approx(-41.7, abs=0.1)
+        assert visible.colors[0].contrast.on_white.wcag_ratio == pytest.approx(8.59, abs=0.01)
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_semi_transparent_blue_composites_over_black(self, analyzer, tmp_path, extractor):
+        # Pillow alpha_composite of (0, 0, 255, 128) over opaque black is
+        # (0, 0, 128); dominant color and contrast use the blended RGB.
+        img = Image.new("RGBA", (5, 5), (0, 0, 255, 128))
+        path = tmp_path / "semi_blue_black.png"
+        img.save(path)
+        result = analyzer.analyze_image(
+            path,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="#000000",
+        )
+        assert [c.rgb for c in result.colors] == [(0, 0, 128)]
+        assert result.colors[0].weight == 100.0
+        assert result.colors[0].hex == "#000080"
+        assert result.dominant_color == (0, 0, 128)
+        assert result.colors[0].contrast == contrast_report((0, 0, 128), (0, 0, 128))
+        assert result.colors[0].contrast != contrast_report((0, 0, 255), (0, 0, 255))
+        assert result.colors[0].contrast.on_white.wcag_ratio == pytest.approx(16.01, abs=0.01)
+        assert result.colors[0].contrast.on_black.wcag_ratio == pytest.approx(1.31, abs=0.01)
+        assert result.run_configuration.background == "#000000"
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_composite_alpha_strip_blends_each_alpha_value(self, analyzer, tmp_path, extractor):
+        # Alpha 0 stays hidden; alphas 1, 127, 128, and 255 blend to exact
+        # blue over black values on both extractors.
+        alphas = [0, 1, 127, 128, 255]
+        img = Image.new("RGBA", (len(alphas), 1))
+        for x, alpha in enumerate(alphas):
+            img.putpixel((x, 0), (0, 0, 255, alpha))
+        path = tmp_path / "alpha_strip.png"
+        img.save(path)
+        result = analyzer.analyze_image(
+            path,
+            extractor=extractor,
+            alpha_policy="composite",
+            background="#000000",
+        )
+        assert {c.rgb: c.weight for c in result.colors} == {
+            (0, 0, 1): 25.0,
+            (0, 0, 127): 25.0,
+            (0, 0, 128): 25.0,
+            (0, 0, 255): 25.0,
+        }
+        assert (0, 0, 0) not in {c.rgb for c in result.colors}
+
+
+class TestAlphaPolicyHelper:
+    def test_visible_policy_returns_same_image(self):
+        img = Image.new("RGBA", (2, 1), (255, 0, 0, 128))
+        assert _apply_alpha_policy(img, "visible") is img
+
+    def test_composite_policy_requires_background(self):
+        img = Image.new("RGBA", (2, 1), (255, 0, 0, 128))
+        with pytest.raises(ValueError, match="background"):
+            _apply_alpha_policy(img, "composite")
+
+    def test_composite_policy_restores_original_alpha_channel(self):
+        img = Image.new("RGBA", (2, 1))
+        img.putpixel((0, 0), (0, 0, 255, 128))
+        img.putpixel((1, 0), (0, 0, 255, 0))
+        result = _apply_alpha_policy(img, "composite", (255, 255, 255))
+        assert result.mode == "RGBA"
+        assert result.getpixel((0, 0)) == (127, 127, 255, 128)
+        assert result.getpixel((1, 0)) == (255, 255, 255, 0)
+
+    def test_composite_policy_blends_over_non_white_background(self):
+        img = Image.new("RGBA", (2, 1), (0, 0, 255, 128))
+        img.putpixel((1, 0), (0, 0, 255, 0))
+        result = _apply_alpha_policy(img, "composite", (0, 0, 0))
+        assert result.mode == "RGBA"
+        assert result.getpixel((0, 0)) == (0, 0, 128, 128)
+        assert result.getpixel((1, 0)) == (0, 0, 0, 0)
+
+    def test_composite_policy_accepts_rgb_input(self):
+        img = Image.new("RGB", (2, 1), (0, 0, 255))
+        result = _apply_alpha_policy(img, "composite", (0, 0, 0))
+        assert result.mode == "RGBA"
+        assert result.getpixel((0, 0)) == (0, 0, 255, 255)
+
+    def test_unknown_policy_is_rejected(self):
+        img = Image.new("RGBA", (2, 1), (255, 0, 0, 128))
+        with pytest.raises(ValueError, match="alpha_policy"):
+            _apply_alpha_policy(img, "magic")
+
+
 class TestSortOrders:
     def test_sort_by_hue_ascending(self, analyzer, tmp_path):
         # OkLCh hue puts the magenta-red (0.67 deg) before blue (264.05 deg);
@@ -343,12 +615,921 @@ class TestDecompressionBombGuard:
         )
         assert result.returncode == 0, result.stderr
 
-    def test_oversized_image_returns_none(self, analyzer, red_image, monkeypatch):
-        # DecompressionBombError is not an OSError subclass; without an
-        # explicit catch it would abort batch processing on the first
-        # oversized image instead of skipping it
+    def test_image_limit_error_is_oserror(self):
+        assert issubclass(ImageLimitError, OSError)
+        assert isinstance(ImageLimitError("exceeds limit"), OSError)
+
+    def test_oversized_image_returns_none(self, analyzer, red_image, monkeypatch, caplog):
+        # DecompressionBombError is not an OSError subclass; it is translated
+        # into an ImageLimitError and logged instead of aborting analysis
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        expected = (
+            "Image has 100 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(red_image) is None
+        assert expected in caplog.text
+        assert "--allow-large-images" not in caplog.text
+        assert "DOS attack" not in caplog.text
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_oversized_image_raises_clear_error_when_errors_requested(
+        self, analyzer, red_image, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(red_image, _raise_errors=True)
+        message = str(excinfo.value)
+        assert message == (
+            "Image has 100 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        assert "--allow-large-images" not in message
+        assert "DOS attack" not in message
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_hard_threshold_default_wording_reports_both_limits(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "huge.png"
+        Image.new("RGB", (4, 6), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, _raise_errors=True)
+        message = str(excinfo.value)
+        assert message == (
+            "Image has 24 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        assert "--allow-large-images" not in message
+        assert "DOS attack" not in message
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_warning_band_image_returns_none(self, analyzer, tmp_path, monkeypatch, caplog):
+        # Warning-band images are rejected before decoding by the explicit
+        # size check, with a clear message that names the opt-in flag
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        convert_calls = []
+
+        def record_convert(image, input_profile):
+            convert_calls.append(input_profile)
+            raise AssertionError("convert_image_to_srgb must not run")
+
+        monkeypatch.setattr(analyzer_module, "convert_image_to_srgb", record_convert)
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path) is None
+        assert convert_calls == []
+        assert (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
+        ) in caplog.text
+        assert "DOS attack" not in caplog.text
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_warning_band_image_raises_when_errors_requested(self, analyzer, tmp_path, monkeypatch):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, _raise_errors=True)
+        message = str(excinfo.value)
+        assert message == (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
+        )
+        assert "DOS attack" not in message
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_accepts_warning_band_up_to_twice_default(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        warning = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(warning)
+        boundary = tmp_path / "boundary.png"
+        Image.new("RGB", (5, 4), color=(0, 255, 0)).save(boundary)
+        warning_result = analyzer.analyze_image(warning, allow_large_images=True)
+        assert warning_result is not None
+        assert warning_result.dimensions == (4, 3)
+        assert warning_result.run_configuration.allow_large_images is True
+        boundary_result = analyzer.analyze_image(boundary, allow_large_images=True)
+        assert boundary_result is not None
+        assert boundary_result.dimensions == (5, 4)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_accepts_warning_band_tiff(
+        self, analyzer, tmp_path, monkeypatch, caplog, capsys
+    ):
+        # TIFF rechecks Pillow's global pixel limit while decoding, so the
+        # allowed warning band must suppress the warning during decode too
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.tiff"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        with caplog.at_level(logging.ERROR):
+            result = analyzer.analyze_image(path, allow_large_images=True)
+        assert isinstance(result, ImageInfo)
+        assert result.dimensions == (4, 3)
+        assert result.dominant_color == (255, 0, 0)
+        assert result.run_configuration.allow_large_images is True
+        assert "DOS attack" not in caplog.text
+        assert "DOS attack" not in capsys.readouterr().err
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_warning_band_tiff_is_rejected_by_default_with_clear_error(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.tiff"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        expected = (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path) is None
+        assert expected in caplog.text
+        assert "DOS attack" not in caplog.text
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert "DOS attack" not in str(excinfo.value)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_escaping_decompression_bomb_warning_is_translated(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        # Warnings-as-errors raises DecompressionBombWarning as an exception;
+        # it must translate like DecompressionBombError without raw wording
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "small.png"
+        Image.new("RGB", (2, 2), color=(255, 0, 0)).save(path)
+        raw_message = (
+            "Image size (12 pixels) exceeds limit of 10 pixels, "
+            "could be decompression bomb DOS attack."
+        )
+
+        def warn_on_convert(image, input_profile):
+            warnings.warn(raw_message, Image.DecompressionBombWarning, stacklevel=2)
+            raise AssertionError("convert_image_to_srgb must not return after warning")
+
+        monkeypatch.setattr(analyzer_module, "convert_image_to_srgb", warn_on_convert)
+        expected = (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with caplog.at_level(logging.ERROR):
+                assert analyzer.analyze_image(path) is None
+        assert expected in caplog.text
+        assert "DOS attack" not in caplog.text
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with pytest.raises(ImageLimitError) as excinfo:
+                analyzer.analyze_image(path, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert "DOS attack" not in str(excinfo.value)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_rejects_images_above_hard_threshold(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "huge.png"
+        Image.new("RGB", (4, 6), color=(255, 0, 0)).save(path)
+        expected = (
+            "Image has 24 pixels, exceeding the effective limit of 20 pixels "
+            "(Pillow's hard limit, twice its default limit). Downscale the image "
+            "because Pillow rejects images above its hard limit."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path, allow_large_images=True) is None
+        assert expected in caplog.text
+        assert "--allow-large-images" not in caplog.text
+        assert "DOS attack" not in caplog.text
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, allow_large_images=True, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_hard_threshold_with_tighter_pixel_budget_reports_both_limits(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "huge.png"
+        Image.new("RGB", (4, 6), color=(255, 0, 0)).save(path)
+        expected = (
+            "Image has 24 pixels, exceeding the effective limit of 11 pixels "
+            "(--max-pixels). Pillow's hard limit is 20 pixels (twice its default limit). "
+            "Downscale the image or raise the --max-pixels budget; images above Pillow's "
+            "hard limit still require downscaling even if the budget is raised."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path, allow_large_images=True, max_pixels=11) is None
+        assert expected in caplog.text
+        assert "DOS attack" not in caplog.text
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, allow_large_images=True, max_pixels=11, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_with_tighter_pixel_budget_still_fails(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, allow_large_images=True, max_pixels=11, _raise_errors=True)
+        assert str(excinfo.value) == (
+            "Image has 12 pixels, exceeding the effective limit of 11 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget."
+        )
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_with_tighter_memory_budget_still_fails(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        # Use a large Pillow ceiling so the one-MiB memory budget is the
+        # effective limit for a 513x512 image (262656 pixels).
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10_000_000)
+        path = tmp_path / "large.png"
+        Image.new("RGB", (513, 512), color=(0, 0, 255)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(
+                path, allow_large_images=True, max_memory_mb=1, _raise_errors=True
+            )
+        assert str(excinfo.value) == (
+            "Image has 262656 pixels, exceeding the effective limit of 262144 pixels "
+            "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
+            "Downscale the image or raise the --max-memory-mb budget."
+        )
+        assert Image.MAX_IMAGE_PIXELS == 10_000_000
+
+    def test_explicit_pixel_budget_tied_to_pillow_default_mentions_allow_large_images(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_pixels=10, _raise_errors=True)
+        assert str(excinfo.value) == (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels (--max-pixels). "
+            "Downscale the image, or raise the --max-pixels budget and pass "
+            "--allow-large-images to accept images in Pillow's warning band up to 20 pixels "
+            "(twice the default limit)."
+        )
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_max_image_pixels_none_disables_pillow_ceiling(self, analyzer, red_image, monkeypatch):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+        assert analyzer.analyze_image(red_image) is not None
+        assert analyzer.analyze_image(red_image, allow_large_images=True) is not None
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(red_image, max_pixels=50, _raise_errors=True)
+        assert str(excinfo.value) == (
+            "Image has 100 pixels, exceeding the effective limit of 50 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget."
+        )
+        assert Image.MAX_IMAGE_PIXELS is None
+
+    def test_decompression_bomb_error_translation_branches(self):
+        with_message = _translate_decompression_bomb_error(
+            Image.DecompressionBombError(
+                "Image size (24 pixels) exceeds limit of 20 pixels, "
+                "could be decompression bomb DOS attack."
+            ),
+            None,
+        )
+        assert isinstance(with_message, ImageLimitError)
+        assert str(with_message) == (
+            "Image has 24 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        assert "DOS attack" not in str(with_message)
+
+        hard_limit = _translate_decompression_bomb_error(
+            Image.DecompressionBombError(
+                "Image size (24 pixels) exceeds limit of 20 pixels, "
+                "could be decompression bomb DOS attack."
+            ),
+            _PixelLimit(20, "Pillow's hard limit, twice its default limit", "pillow_hard"),
+        )
+        assert str(hard_limit) == (
+            "Image has 24 pixels, exceeding the effective limit of 20 pixels "
+            "(Pillow's hard limit, twice its default limit). Downscale the image "
+            "because Pillow rejects images above its hard limit."
+        )
+
+        fallback_limit = _translate_decompression_bomb_error(
+            Image.DecompressionBombError("Image size (24 pixels) exceeds something"),
+            _PixelLimit(limit=11, source="--max-pixels", kind="max_pixels"),
+        )
+        assert str(fallback_limit) == (
+            "Image has 24 pixels, exceeding the effective limit of 11 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget; "
+            "images above Pillow's hard limit still require downscaling even if the "
+            "budget is raised."
+        )
+
+        explicit_memory = _translate_decompression_bomb_error(
+            Image.DecompressionBombError(
+                "Image size (420000 pixels) exceeds limit of 400000 pixels, "
+                "could be decompression bomb DOS attack."
+            ),
+            _PixelLimit(
+                limit=262144,
+                source="--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
+                kind="max_memory_mb",
+            ),
+        )
+        assert str(explicit_memory) == (
+            "Image has 420000 pixels, exceeding the effective limit of 262144 pixels "
+            "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
+            "Pillow's hard limit is 400000 pixels (twice its default limit). "
+            "Downscale the image or raise the --max-memory-mb budget; images above "
+            "Pillow's hard limit still require downscaling even if the budget is raised."
+        )
+
+        explicit_at_hard_limit = _translate_decompression_bomb_error(
+            Image.DecompressionBombError(
+                "Image size (24 pixels) exceeds limit of 20 pixels, "
+                "could be decompression bomb DOS attack."
+            ),
+            _PixelLimit(limit=20, source="--max-pixels", kind="max_pixels"),
+        )
+        assert str(explicit_at_hard_limit) == (
+            "Image has 24 pixels, exceeding the effective limit of 20 pixels "
+            "(--max-pixels). Downscale the image because it exceeds Pillow's "
+            "hard limit of 20 pixels."
+        )
+        assert "raise the --max-pixels budget" not in str(explicit_at_hard_limit)
+        assert "DOS attack" not in str(explicit_at_hard_limit)
+
+        default_fallback = _translate_decompression_bomb_error(
+            Image.DecompressionBombError("exceeds something"),
+            _PixelLimit(10, "Pillow's default pixel limit", "pillow_default"),
+        )
+        assert str(default_fallback) == (
+            "Image exceeds the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+
+        limit_only = _translate_decompression_bomb_error(
+            Image.DecompressionBombError("exceeds limit of 20 pixels"),
+            None,
+        )
+        assert str(limit_only) == (
+            "Image exceeds the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+
+        generic = _translate_decompression_bomb_error(
+            Image.DecompressionBombError("unexpected wording"),
+            None,
+        )
+        assert str(generic) == "Image exceeds Pillow's pixel limit; downscale the image."
+
+        generic_with_pixels = _translate_decompression_bomb_error(
+            Image.DecompressionBombError("Image size (24 pixels) exceeds something"),
+            None,
+        )
+        assert str(generic_with_pixels) == (
+            "Image has 24 pixels, exceeding Pillow's pixel limit; downscale the image."
+        )
+
+    @pytest.mark.parametrize(
+        ("pixels", "pixel_limit", "expected"),
+        [
+            (
+                None,
+                _PixelLimit(10, "Pillow's default pixel limit", "pillow_default"),
+                "Image exceeds the effective limit of 10 pixels "
+                "(Pillow's default pixel limit). Downscale the image, or pass "
+                "--allow-large-images to accept images in Pillow's warning band "
+                "up to 20 pixels (twice the default limit).",
+            ),
+            (
+                12,
+                _PixelLimit(11, "--max-pixels", "max_pixels"),
+                "Image has 12 pixels, exceeding the effective limit of 11 pixels "
+                "(--max-pixels). Downscale the image or raise the --max-pixels budget.",
+            ),
+            (
+                262656,
+                _PixelLimit(
+                    262144,
+                    "--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
+                    "max_memory_mb",
+                ),
+                "Image has 262656 pixels, exceeding the effective limit of 262144 pixels "
+                "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
+                "Downscale the image or raise the --max-memory-mb budget.",
+            ),
+            (
+                24,
+                _PixelLimit(
+                    20,
+                    "Pillow's hard limit, twice its default limit",
+                    "pillow_hard",
+                ),
+                "Image has 24 pixels, exceeding the effective limit of 20 pixels "
+                "(Pillow's hard limit, twice its default limit). Downscale the image "
+                "because Pillow rejects images above its hard limit.",
+            ),
+            (
+                12,
+                _PixelLimit(10, "--max-pixels", "max_pixels", ties_pillow_default=True),
+                "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+                "(--max-pixels). Downscale the image, or raise the --max-pixels budget "
+                "and pass --allow-large-images to accept images in Pillow's warning band "
+                "up to 20 pixels (twice the default limit).",
+            ),
+            (
+                262656,
+                _PixelLimit(
+                    262144,
+                    "--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
+                    "max_memory_mb",
+                    ties_pillow_default=True,
+                ),
+                "Image has 262656 pixels, exceeding the effective limit of 262144 pixels "
+                "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
+                "Downscale the image, or raise the --max-memory-mb budget and pass "
+                "--allow-large-images to accept images in Pillow's warning band up to "
+                "524288 pixels (twice the default limit).",
+            ),
+        ],
+    )
+    def test_image_limit_error_messages(self, pixels, pixel_limit, expected):
+        error = _image_limit_error(pixels, pixel_limit)
+        assert isinstance(error, ImageLimitError)
+        assert str(error) == expected
+
+    def test_budget_option_rejects_unknown_kind(self):
+        with pytest.raises(ValueError, match="Unsupported pixel limit kind: unknown"):
+            analyzer_module._budget_option("unknown")
+
+
+class TestResourceBudgets:
+    @staticmethod
+    def _three_color_image(tmp_path):
+        path = tmp_path / "three.png"
+        image = Image.new("RGB", (3, 1))
+        image.putpixel((0, 0), (255, 0, 0))
+        image.putpixel((1, 0), (0, 255, 0))
+        image.putpixel((2, 0), (0, 0, 255))
+        image.save(path)
+        return path
+
+    def test_effective_pixel_limit_uses_pillow_default_or_hard_ceiling(self, monkeypatch):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        assert _effective_pixel_limit(None, None) == _PixelLimit(
+            limit=10, source="Pillow's default pixel limit", kind="pillow_default"
+        )
+        assert _effective_pixel_limit(None, None, True) == _PixelLimit(
+            limit=20,
+            source="Pillow's hard limit, twice its default limit",
+            kind="pillow_hard",
+        )
+
+    def test_effective_pixel_limit_takes_smallest_candidate_and_records_source(self, monkeypatch):
+        memory = _PixelLimit(
+            limit=262144,
+            source="--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
+            kind="max_memory_mb",
+        )
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+        assert _effective_pixel_limit(None, None) is None
+        assert _effective_pixel_limit(100, None) == _PixelLimit(
+            limit=100, source="--max-pixels", kind="max_pixels"
+        )
+        assert _effective_pixel_limit(None, 1) == memory
+        assert _effective_pixel_limit(100, 1) == _PixelLimit(
+            limit=100, source="--max-pixels", kind="max_pixels"
+        )
+        assert _effective_pixel_limit(1_000_000, 1) == memory
+
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        assert _effective_pixel_limit(100, None) == _PixelLimit(
+            limit=10, source="Pillow's default pixel limit", kind="pillow_default"
+        )
+        assert _effective_pixel_limit(5, None) == _PixelLimit(
+            limit=5, source="--max-pixels", kind="max_pixels"
+        )
+        # The Pillow ceiling is tighter than the one-MiB memory cap.
+        assert _effective_pixel_limit(None, 1) == _PixelLimit(
+            limit=10, source="Pillow's default pixel limit", kind="pillow_default"
+        )
+
+    def test_effective_pixel_limit_prefers_explicit_budget_on_ties(self, monkeypatch):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        assert _effective_pixel_limit(10, None) == _PixelLimit(
+            limit=10,
+            source="--max-pixels",
+            kind="max_pixels",
+            ties_pillow_default=True,
+        )
+        assert _effective_pixel_limit(20, None, True) == _PixelLimit(
+            limit=20, source="--max-pixels", kind="max_pixels"
+        )
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 262144)
+        assert _effective_pixel_limit(None, 1) == _PixelLimit(
+            limit=262144,
+            source="--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
+            kind="max_memory_mb",
+            ties_pillow_default=True,
+        )
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10_000_000)
+        assert _effective_pixel_limit(262144, 1) == _PixelLimit(
+            limit=262144, source="--max-pixels", kind="max_pixels"
+        )
+
+    def test_effective_pixel_limit_with_allow_large_images_and_budgets(self, monkeypatch):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        assert _effective_pixel_limit(None, None, True) == _PixelLimit(
+            limit=20,
+            source="Pillow's hard limit, twice its default limit",
+            kind="pillow_hard",
+        )
+        assert _effective_pixel_limit(100, None, True) == _PixelLimit(
+            limit=20,
+            source="Pillow's hard limit, twice its default limit",
+            kind="pillow_hard",
+        )
+        assert _effective_pixel_limit(10, None, True) == _PixelLimit(
+            limit=10, source="--max-pixels", kind="max_pixels"
+        )
+        assert _effective_pixel_limit(15, None, True) == _PixelLimit(
+            limit=15, source="--max-pixels", kind="max_pixels"
+        )
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+        assert _effective_pixel_limit(None, None, True) is None
+
+    def test_image_above_current_pillow_limit_fails_when_budget_is_looser(
+        self, analyzer, red_image, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        expected = (
+            "Image has 100 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(red_image, max_pixels=1000) is None
+        assert expected in caplog.text
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(red_image, max_pixels=1000, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_open_lock_released_after_failure(self, analyzer, red_image, monkeypatch):
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
         assert analyzer.analyze_image(red_image) is None
+        assert not _IMAGE_OPEN_LOCK.locked()
+
+    def test_pixel_budget_rejection_happens_before_decode(self, analyzer, red_image, monkeypatch):
+        convert_calls = []
+
+        def record_convert(image, input_profile):
+            convert_calls.append(input_profile)
+            raise AssertionError("convert_image_to_srgb must not run")
+
+        monkeypatch.setattr(analyzer_module, "convert_image_to_srgb", record_convert)
+        assert analyzer.analyze_image(red_image, max_pixels=50) is None
+        with pytest.raises(ImageLimitError, match="--max-pixels"):
+            analyzer.analyze_image(red_image, max_pixels=50, _raise_errors=True)
+        assert convert_calls == []
+
+    def test_pixel_budget_is_inclusive(self, analyzer, tmp_path):
+        path = tmp_path / "ten.png"
+        Image.new("RGB", (10, 10), color=(255, 0, 0)).save(path)
+        result = analyzer.analyze_image(path, max_pixels=100)
+        assert result is not None
+        assert result.run_configuration.max_pixels == 100
+        assert analyzer.analyze_image(path, max_pixels=99) is None
+
+    def test_memory_budget_derives_pixel_cap(self, analyzer, tmp_path):
+        # One MiB at four bytes per pixel allows 262144 pixels
+        allowed = tmp_path / "allowed.png"
+        Image.new("RGB", (512, 512), color=(0, 0, 255)).save(allowed)
+        assert analyzer.analyze_image(allowed, max_memory_mb=1) is not None
+        too_large = tmp_path / "too_large.png"
+        Image.new("RGB", (513, 512), color=(0, 0, 255)).save(too_large)
+        assert analyzer.analyze_image(too_large, max_memory_mb=1) is None
+
+    def test_tighter_budget_wins_when_both_are_set(self, analyzer, tmp_path):
+        small = tmp_path / "small.png"
+        Image.new("RGB", (10, 10), color=(255, 0, 0)).save(small)
+        # The pixel cap (50) is tighter than the one-MiB memory cap.
+        assert analyzer.analyze_image(small, max_pixels=50, max_memory_mb=1) is None
+        # On a 513x512 image the pixel cap is looser than the memory cap.
+        large = tmp_path / "large.png"
+        Image.new("RGB", (513, 512), color=(0, 0, 255)).save(large)
+        assert analyzer.analyze_image(large, max_pixels=1_000_000, max_memory_mb=1) is None
+        assert analyzer.analyze_image(large, max_pixels=1_000_000, max_memory_mb=2) is not None
+
+    def test_global_pixel_limit_remains_unchanged_across_success_failure_and_exceptions(
+        self, analyzer, red_image, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100000)
+        observed_open = []
+        observed_convert = []
+        real_open = Image.open
+        real_convert = analyzer_module.convert_image_to_srgb
+
+        def wrapped_open(*args, **kwargs):
+            observed_open.append(Image.MAX_IMAGE_PIXELS)
+            return real_open(*args, **kwargs)
+
+        def wrapped_convert(*args, **kwargs):
+            observed_convert.append(Image.MAX_IMAGE_PIXELS)
+            return real_convert(*args, **kwargs)
+
+        monkeypatch.setattr(Image, "open", wrapped_open)
+        monkeypatch.setattr(analyzer_module, "convert_image_to_srgb", wrapped_convert)
+        assert analyzer.analyze_image(red_image, max_pixels=1000) is not None
+        assert analyzer.analyze_image(red_image, max_pixels=50) is None
+        with pytest.raises(ImageLimitError):
+            analyzer.analyze_image(red_image, max_pixels=50, _raise_errors=True)
+        corrupt = tmp_path / "corrupt.png"
+        corrupt.write_bytes(b"not actually an image")
+        assert analyzer.analyze_image(corrupt) is None
+        assert observed_open
+        assert observed_convert
+        assert set(observed_open) == {100000}
+        assert set(observed_convert) == {100000}
+        assert Image.MAX_IMAGE_PIXELS == 100000
+        assert not _IMAGE_OPEN_LOCK.locked()
+
+    def test_open_lock_wraps_only_header_read_and_max_pixels_stays_unchanged(
+        self, analyzer, red_image, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100000)
+        open_states = []
+        convert_states = []
+        real_open = Image.open
+        real_convert = analyzer_module.convert_image_to_srgb
+
+        def wrapped_open(*args, **kwargs):
+            open_states.append((_IMAGE_OPEN_LOCK.locked(), Image.MAX_IMAGE_PIXELS))
+            return real_open(*args, **kwargs)
+
+        def wrapped_convert(*args, **kwargs):
+            convert_states.append((_IMAGE_OPEN_LOCK.locked(), Image.MAX_IMAGE_PIXELS))
+            return real_convert(*args, **kwargs)
+
+        monkeypatch.setattr(Image, "open", wrapped_open)
+        monkeypatch.setattr(analyzer_module, "convert_image_to_srgb", wrapped_convert)
+        assert analyzer.analyze_image(red_image) is not None
+        assert open_states == [(True, 100000)]
+        assert convert_states == [(False, 100000)]
+        assert not _IMAGE_OPEN_LOCK.locked()
+        assert Image.MAX_IMAGE_PIXELS == 100000
+
+    def test_time_budget_succeeds_when_under_deadline(self, analyzer, red_image, monkeypatch):
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: 0.0)
+        result = analyzer.analyze_image(red_image, time_budget_seconds=1.5)
+        assert result is not None
+        assert result.run_configuration.time_budget_seconds == 1.5
+
+    @pytest.mark.parametrize(
+        ("budget", "expected"),
+        [
+            (1, "exceeded the time budget of 1 second"),
+            (1.0, "exceeded the time budget of 1 second"),
+            (1.5, "exceeded the time budget of 1.5 seconds"),
+            (2.0, "exceeded the time budget of 2.0 seconds"),
+        ],
+    )
+    def test_time_budget_message_grammar(
+        self, analyzer, red_image, monkeypatch, caplog, budget, expected
+    ):
+        ticks = iter([0.0, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(red_image, time_budget_seconds=budget) is None
+        assert expected in caplog.text
+
+    def test_time_budget_exceeded_after_open_returns_none(
+        self, analyzer, red_image, monkeypatch, caplog
+    ):
+        ticks = iter([0.0, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        extract_calls = []
+
+        def record_extract(*args, **kwargs):
+            extract_calls.append((args, kwargs))
+            return [], None, None
+
+        monkeypatch.setattr(analyzer_module, "_extract_entries", record_extract)
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(red_image, time_budget_seconds=1) is None
+        assert extract_calls == []
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_after_open_raises_when_errors_requested(
+        self, analyzer, red_image, monkeypatch
+    ):
+        ticks = iter([0.0, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with pytest.raises(TimeoutError, match="exceeded the time budget"):
+            analyzer.analyze_image(red_image, time_budget_seconds=1, _raise_errors=True)
+
+    def test_time_budget_exceeded_after_visible_color_counting_returns_none(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        path = self._three_color_image(tmp_path)
+        ticks = iter([0.0, 0.5, 2.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        palette_calls = []
+        real_extract_palette = analyzer_module.clustering.extract_palette
+
+        def wrapped_extract_palette(*args, **kwargs):
+            palette_calls.append(args)
+            return real_extract_palette(*args, **kwargs)
+
+        monkeypatch.setattr(analyzer_module.clustering, "extract_palette", wrapped_extract_palette)
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path, max_colors=2, time_budget_seconds=1) is None
+        assert palette_calls == []
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_after_visible_color_counting_legacy_returns_none(
+        self, analyzer, red_image, monkeypatch, caplog
+    ):
+        ticks = iter([0.0, 0.5, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with caplog.at_level(logging.ERROR):
+            assert (
+                analyzer.analyze_image(red_image, extractor="legacy", time_budget_seconds=1) is None
+            )
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_after_clustering_returns_none(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        path = self._three_color_image(tmp_path)
+        ticks = iter([0.0, 0.5, 0.5, 2.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        palette_calls = []
+        real_extract_palette = analyzer_module.clustering.extract_palette
+
+        def wrapped_extract_palette(*args, **kwargs):
+            palette_calls.append(args)
+            return real_extract_palette(*args, **kwargs)
+
+        monkeypatch.setattr(analyzer_module.clustering, "extract_palette", wrapped_extract_palette)
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path, max_colors=2, time_budget_seconds=1) is None
+        assert len(palette_calls) == 1
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_after_clustering_raises_when_errors_requested(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        path = self._three_color_image(tmp_path)
+        ticks = iter([0.0, 0.5, 0.5, 2.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with pytest.raises(TimeoutError, match="exceeded the time budget"):
+            analyzer.analyze_image(path, max_colors=2, time_budget_seconds=1, _raise_errors=True)
+
+    def test_time_budget_exceeded_before_enrichment_returns_none(
+        self, analyzer, red_image, monkeypatch, caplog
+    ):
+        # Ticks cover deadline creation, after open, after visible-color
+        # counting, and the pre-enrichment check.
+        ticks = iter([0.0, 0.5, 0.5, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(red_image, time_budget_seconds=1) is None
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_inside_color_loop_returns_none(
+        self, analyzer, two_color_image, monkeypatch, caplog
+    ):
+        # Ticks cover deadline creation, after open, after counting, the
+        # pre-enrichment check, the first color, and the second color.
+        ticks = iter([0.0, 0.5, 0.5, 0.5, 0.5, 2.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(two_color_image, time_budget_seconds=1) is None
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_after_color_loop_returns_none(
+        self, analyzer, red_image, monkeypatch, caplog
+    ):
+        # Ticks cover deadline creation, after open, after counting, the
+        # pre-enrichment check, the single color check, and the post-loop check.
+        ticks = iter([0.0, 0.5, 0.5, 0.5, 0.5, 2.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(red_image, time_budget_seconds=1) is None
+        assert "exceeded the time budget of 1 second" in caplog.text
+
+    def test_time_budget_exceeded_after_color_loop_raises_when_errors_requested(
+        self, analyzer, red_image, monkeypatch
+    ):
+        ticks = iter([0.0, 0.5, 0.5, 0.5, 0.5, 2.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        with pytest.raises(TimeoutError, match="exceeded the time budget"):
+            analyzer.analyze_image(red_image, time_budget_seconds=1, _raise_errors=True)
+
+
+class TestUnboundedAnalysisCap:
+    def test_shipped_analysis_color_limit_is_4096(self):
+        assert analyzer_module.ANALYSIS_COLOR_LIMIT == 4096
+
+    @staticmethod
+    def _counted_image(path):
+        # Six pixels: two colors tied at two pixels, two colors at one pixel
+        pixels = [
+            (200, 0, 0),
+            (200, 0, 0),
+            (0, 200, 0),
+            (0, 200, 0),
+            (0, 0, 200),
+            (10, 20, 30),
+        ]
+        img = Image.new("RGB", (6, 1))
+        for x, color in enumerate(pixels):
+            img.putpixel((x, 0), color)
+        img.save(path)
+        return path
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_caps_unbounded_analysis_to_most_frequent_colors(
+        self, analyzer, tmp_path, monkeypatch, extractor
+    ):
+        monkeypatch.setattr("color_analysis_tool.analyzer.ANALYSIS_COLOR_LIMIT", 2)
+        path = self._counted_image(tmp_path / "counted.png")
+        calls = []
+        real_contrast = contrast_report
+
+        def counting_contrast(rgb, dominant):
+            calls.append(rgb)
+            return real_contrast(rgb, dominant)
+
+        monkeypatch.setattr("color_analysis_tool.accessibility.contrast_report", counting_contrast)
+        info = analyzer.analyze_image(path, extractor=extractor, max_colors=0)
+        assert info is not None
+        # Frequency descending, then RGB ascending for the tied pair
+        assert [color.rgb for color in info.colors] == [(0, 200, 0), (200, 0, 0)]
+        assert [color.weight for color in info.colors] == [33.33, 33.33]
+        # Omitted colors still count in the denominator, so weights sum below 100
+        assert sum(color.weight for color in info.colors) < 100
+        assert info.dominant_color == (0, 200, 0)
+        assert info.run_configuration.analysis_truncation == TruncationRecord(
+            limit=2, original_count=4
+        )
+        # Enrichment only sees the capped colors: one contrast report per kept color
+        assert sorted(calls) == [(0, 200, 0), (200, 0, 0)]
+
+    @pytest.mark.parametrize("extractor", ["perceptual", "legacy"])
+    def test_at_or_below_limit_has_no_analysis_truncation(
+        self, analyzer, tmp_path, monkeypatch, extractor
+    ):
+        monkeypatch.setattr("color_analysis_tool.analyzer.ANALYSIS_COLOR_LIMIT", 4)
+        path = self._counted_image(tmp_path / "counted.png")
+        info = analyzer.analyze_image(path, extractor=extractor, max_colors=0)
+        assert info is not None
+        assert len(info.colors) == 4
+        assert info.run_configuration.analysis_truncation is None
+
+    def test_all_transparent_image_does_not_trigger_cap(
+        self, analyzer, fully_transparent_image, monkeypatch
+    ):
+        monkeypatch.setattr("color_analysis_tool.analyzer.ANALYSIS_COLOR_LIMIT", 2)
+        info = analyzer.analyze_image(fully_transparent_image, max_colors=0)
+        assert info is not None
+        assert info.colors == []
+        assert info.dominant_color is None
+        assert info.run_configuration.analysis_truncation is None
 
 
 class TestAutoPalette:

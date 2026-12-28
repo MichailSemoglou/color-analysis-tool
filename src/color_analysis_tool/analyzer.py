@@ -1,9 +1,14 @@
 """Core image analysis pipeline and backward-compatible imports."""
 
 import logging
-from dataclasses import dataclass, field
+import math
+import re
+import threading
+import time
+import warnings
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Literal, Optional, cast
 
 from PIL import Image
 from tqdm import tqdm
@@ -22,6 +27,7 @@ from .color_spaces.core import RGB
 from .color_spaces.ingestion import InputProfileError, convert_image_to_srgb
 from .extractors import clustering
 from .extractors.pixels import (
+    _apply_alpha_policy,
     _count_visible_rgb,
     _quantize_preserving_alpha,
     _unique_visible_exceeds,
@@ -32,6 +38,7 @@ from .io import manifest as batch_manifest
 from .provenance import ProfileRecord, TruncationRecord
 
 __all__ = [
+    "ANALYSIS_COLOR_LIMIT",
     "AUTO_PALETTE_SIZE",
     "AUTO_PALETTE_THRESHOLD",
     "CMYK",
@@ -42,6 +49,7 @@ __all__ = [
     "RGB",
     "RGBA",
     "OutputChecksum",
+    "VALID_ALPHA_POLICIES",
     "VALID_CMYK_METHODS",
     "VALID_EXTRACTORS",
     "VALID_SORT_OPTIONS",
@@ -52,12 +60,33 @@ __all__ = [
     "ColorInfo",
     "ImageAnalyzer",
     "ImageInfo",
+    "ImageLimitError",
     "ProfileRecord",
     "RunConfiguration",
     "TruncationRecord",
 ]
 
 logger = logging.getLogger(__name__)
+
+
+class ImageLimitError(OSError):
+    """Raised when an image exceeds the effective pixel limit.
+
+    The message reports the available pixel count, the effective limit,
+    the source of that limit, and a concrete next step.
+    """
+
+
+# Pillow reads only the image header during Image.open and may emit a
+# process-global DecompressionBombWarning for images in its warning band.
+# Suppressing that warning is process-wide, so it is serialized with this
+# lock among package calls; MAX_IMAGE_PIXELS is never modified. The same
+# lock and suppression guard the decode and conversion only when
+# allow_large_images accepts a warning-band image, because Pillow rechecks
+# its global pixel limit while decoding some formats (TIFF, GIF seek paths,
+# and MPO). All other decoding and conversion happen outside the lock and
+# warning window so long image work does not block concurrent analyses.
+_IMAGE_OPEN_LOCK = threading.Lock()
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -74,8 +103,25 @@ VALID_EXTRACTORS = {"perceptual", "legacy"}
 # device-naive formula
 VALID_CMYK_METHODS = {"icc", "device_naive"}
 
+# Alpha handling policies: raw RGB for visible pixels (default) or
+# compositing nonzero-alpha pixels over a declared background
+VALID_ALPHA_POLICIES = {"visible", "composite"}
+
+# Lowercase #rrggbb hex required for the composite background
+_BACKGROUND_HEX_PATTERN = re.compile(r"^#[0-9a-f]{6}$")
+
+# Pillow's DecompressionBombError message includes the pixel count and the
+# exceeded limit; parsing lets the translated error report the actual size.
+_PILLOW_SIZE_PATTERN = re.compile(r"Image size \((\d+) pixels\)")
+_PILLOW_LIMIT_PATTERN = re.compile(r"exceeds limit of (\d+) pixels")
+
 # Number of top colors for which harmonies are computed
 HARMONY_LIMIT = 50
+
+# Analysis-time cap for unbounded palettes (max_colors=0): only the most
+# frequent colors are enriched, bounding per-color CMYK, OkLCh, contrast,
+# and harmony work. Matches the clustering working-set cap.
+ANALYSIS_COLOR_LIMIT = 4096
 
 # Automatic palette bounds used when max_colors="auto": analyze every unique
 # visible color up to the threshold; beyond it, reduce to the palette size
@@ -84,14 +130,125 @@ AUTO_PALETTE_THRESHOLD = 256
 AUTO_PALETTE_SIZE = 32
 
 
+def _normalize_background(background: str | None) -> str | None:
+    """Normalize an optional background color to lowercase #rrggbb.
+
+    Args:
+        background: Hex color string accepted by
+            ColorConverter.hex_to_rgb, or None.
+
+    Returns:
+        None when background is None, otherwise lowercase #rrggbb.
+
+    Raises:
+        ValueError: If background is not a string or not a valid 3- or
+            6-digit hex color.
+    """
+    if background is None:
+        return None
+    try:
+        rgb = ColorConverter.hex_to_rgb(background)
+    except ValueError as exc:
+        raise ValueError(f"background: {exc}") from exc
+    return ColorConverter.rgb_to_hex(rgb)
+
+
+def _validate_alpha_options(alpha_policy: str, background: str | None) -> str | None:
+    """Validate the alpha policy combination and normalize the background.
+
+    Args:
+        alpha_policy: Alpha handling policy.
+        background: Optional background hex color.
+
+    Returns:
+        None for the 'visible' policy, otherwise lowercase #rrggbb.
+
+    Raises:
+        ValueError: If alpha_policy is not a string or is unknown, if
+            'composite' omits background, if 'visible' sets background, or
+            if background is not a valid hex color string.
+    """
+    if not isinstance(alpha_policy, str) or alpha_policy not in VALID_ALPHA_POLICIES:
+        raise ValueError(
+            f"alpha_policy must be one of {VALID_ALPHA_POLICIES}, got {alpha_policy!r}"
+        )
+    if alpha_policy == "composite" and background is None:
+        raise ValueError("background is required when alpha_policy is 'composite'")
+    if alpha_policy == "visible" and background is not None:
+        raise ValueError("background is not allowed when alpha_policy is 'visible'")
+    return _normalize_background(background)
+
+
+def _validate_positive_int(value: object, name: str) -> None:
+    """Reject non-integer or non-positive resource budget values.
+
+    Args:
+        value: Budget value to check.
+        name: Option name used in the error message.
+
+    Raises:
+        ValueError: If value is a bool, not an int, or less than 1.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
+
+def _validate_time_budget(value: object) -> None:
+    """Reject non-numeric, non-finite, non-positive, or overflowing time budgets.
+
+    Args:
+        value: Time budget in seconds to check.
+
+    Raises:
+        ValueError: If value is a bool, not an int or float, not finite or
+            positive, or not representable as a finite float.
+    """
+    message = f"time_budget_seconds must be a positive finite number, got {value!r}"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(message)
+    try:
+        seconds = float(value)
+    except OverflowError as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(message)
+
+
+def _validate_allow_large_images(value: object) -> None:
+    """Reject non-boolean allow_large_images values.
+
+    Args:
+        value: Option value to check.
+
+    Raises:
+        ValueError: If value is not a bool.
+    """
+    if not isinstance(value, bool):
+        raise ValueError(f"allow_large_images must be a boolean, got {value!r}")
+
+
 def _validate_analysis_options(
     sort_by: str,
     max_colors: int | str,
     extractor: str,
     harmony_engine: str,
     cmyk_method: str,
-) -> None:
-    """Validate analysis options shared by analyze_image and batch_process."""
+    alpha_policy: str = "visible",
+    background: str | None = None,
+    max_pixels: int | None = None,
+    max_memory_mb: int | None = None,
+    time_budget_seconds: float | None = None,
+    allow_large_images: bool = False,
+) -> str | None:
+    """Validate analysis options shared by analyze_image and batch_process.
+
+    Returns:
+        None for the 'visible' alpha policy, otherwise the normalized
+        lowercase #rrggbb background.
+
+    Raises:
+        ValueError: If any option is outside its documented contract.
+    """
     exporters.validate_sort_by(sort_by)
     if isinstance(max_colors, str):
         if max_colors != "auto":
@@ -110,6 +267,14 @@ def _validate_analysis_options(
         )
     if cmyk_method not in VALID_CMYK_METHODS:
         raise ValueError(f"cmyk_method must be one of {VALID_CMYK_METHODS}, got {cmyk_method!r}")
+    if max_pixels is not None:
+        _validate_positive_int(max_pixels, "max_pixels")
+    if max_memory_mb is not None:
+        _validate_positive_int(max_memory_mb, "max_memory_mb")
+    if time_budget_seconds is not None:
+        _validate_time_budget(time_budget_seconds)
+    _validate_allow_large_images(allow_large_images)
+    return _validate_alpha_options(alpha_policy, background)
 
 
 @dataclass
@@ -172,6 +337,17 @@ class RunConfiguration:
         auto_palette_size: Palette size chosen for 'auto' above the threshold.
         sort_order: Criterion used to sort colors in the output.
         truncation: Output truncation record, or None when not truncated.
+        alpha_policy: Alpha handling policy ('visible' or 'composite').
+        background: Normalized lowercase #rrggbb background color for the
+            'composite' policy, or None for the 'visible' policy.
+        max_pixels: Maximum image pixel count allowed per analysis, or None.
+        max_memory_mb: Decoded-image memory budget in MiB, or None.
+        time_budget_seconds: Cooperative wall-clock analysis time budget in
+            seconds, or None; checked at phase boundaries.
+        analysis_truncation: Analysis-time color cap record, or None when
+            no cap applied.
+        allow_large_images: Whether images in Pillow's warning band up to
+            twice its default pixel limit were allowed.
     """
 
     extractor: str = "perceptual"
@@ -188,6 +364,55 @@ class RunConfiguration:
     auto_palette_size: int = AUTO_PALETTE_SIZE
     sort_order: str = "frequency"
     truncation: TruncationRecord | None = None
+    alpha_policy: str = "visible"
+    background: str | None = None
+    max_pixels: int | None = None
+    max_memory_mb: int | None = None
+    time_budget_seconds: float | None = None
+    analysis_truncation: TruncationRecord | None = None
+    allow_large_images: bool = False
+
+    def __post_init__(self) -> None:
+        """Reject configuration values outside the public contract.
+
+        Raises:
+            ValueError: If alpha_policy is not 'visible' or 'composite', if
+                'composite' lacks a lowercase #rrggbb background, if
+                'visible' sets a background, if max_pixels or max_memory_mb
+                is not a positive integer, if time_budget_seconds is not a
+                positive finite number, if analysis_truncation is not a
+                TruncationRecord or None, or if allow_large_images is not a
+                boolean.
+        """
+        if not isinstance(self.alpha_policy, str) or self.alpha_policy not in VALID_ALPHA_POLICIES:
+            raise ValueError(
+                f"alpha_policy must be 'visible' or 'composite', got {self.alpha_policy!r}"
+            )
+        if self.alpha_policy == "composite":
+            if (
+                not isinstance(self.background, str)
+                or _BACKGROUND_HEX_PATTERN.fullmatch(self.background) is None
+            ):
+                raise ValueError(
+                    "background must be a lowercase #rrggbb hex color when "
+                    f"alpha_policy is 'composite', got {self.background!r}"
+                )
+        elif self.background is not None:
+            raise ValueError("background must be None when alpha_policy is 'visible'")
+        if self.max_pixels is not None:
+            _validate_positive_int(self.max_pixels, "max_pixels")
+        if self.max_memory_mb is not None:
+            _validate_positive_int(self.max_memory_mb, "max_memory_mb")
+        if self.time_budget_seconds is not None:
+            _validate_time_budget(self.time_budget_seconds)
+        if self.analysis_truncation is not None and not isinstance(
+            self.analysis_truncation, TruncationRecord
+        ):
+            raise ValueError(
+                "analysis_truncation must be a TruncationRecord or None, "
+                f"got {self.analysis_truncation!r}"
+            )
+        _validate_allow_large_images(self.allow_large_images)
 
     def to_dict(self) -> dict[str, object]:
         """Return the configuration as a JSON-ready dictionary."""
@@ -218,6 +443,15 @@ class RunConfiguration:
             "auto_palette_size": self.auto_palette_size,
             "sort_order": self.sort_order,
             "truncation": (self.truncation.to_dict() if self.truncation is not None else None),
+            "alpha_policy": self.alpha_policy,
+            "background": self.background,
+            "max_pixels": self.max_pixels,
+            "max_memory_mb": self.max_memory_mb,
+            "time_budget_seconds": self.time_budget_seconds,
+            "analysis_truncation": (
+                self.analysis_truncation.to_dict() if self.analysis_truncation is not None else None
+            ),
+            "allow_large_images": self.allow_large_images,
         }
 
 
@@ -265,18 +499,39 @@ class _AnalysisOptions:
     input_profile: str | Path | None = None
     output_format: str = "txt"
     fail_fast: bool = False
+    alpha_policy: str = "visible"
+    background: str | None = None
+    max_pixels: int | None = None
+    max_memory_mb: int | None = None
+    time_budget_seconds: float | None = None
+    allow_large_images: bool = False
 
-    def validate(self) -> None:
-        """Validate the shared analysis selectors."""
-        _validate_analysis_options(
+    def validate(self) -> str | None:
+        """Validate the shared analysis selectors.
+
+        Returns:
+            None for the 'visible' alpha policy, otherwise the normalized
+            lowercase #rrggbb background.
+        """
+        return _validate_analysis_options(
             sort_by=self.sort_by,
             max_colors=self.max_colors,
             extractor=self.extractor,
             harmony_engine=self.harmony_engine,
             cmyk_method=self.cmyk_method,
+            alpha_policy=self.alpha_policy,
+            background=self.background,
+            max_pixels=self.max_pixels,
+            max_memory_mb=self.max_memory_mb,
+            time_budget_seconds=self.time_budget_seconds,
+            allow_large_images=self.allow_large_images,
         )
 
-    def run_configuration(self, effective_k: int | None) -> RunConfiguration:
+    def run_configuration(
+        self,
+        effective_k: int | None,
+        analysis_truncation: TruncationRecord | None = None,
+    ) -> RunConfiguration:
         """Return the public provenance record for one analysis."""
         return RunConfiguration(
             extractor=self.extractor,
@@ -285,6 +540,13 @@ class _AnalysisOptions:
             max_colors=self.max_colors,
             k=effective_k,
             sort_order=self.sort_by,
+            alpha_policy=self.alpha_policy,
+            background=self.background,
+            max_pixels=self.max_pixels,
+            max_memory_mb=self.max_memory_mb,
+            time_budget_seconds=self.time_budget_seconds,
+            analysis_truncation=analysis_truncation,
+            allow_large_images=self.allow_large_images,
         )
 
     def manifest_dict(self) -> dict[str, object]:
@@ -299,23 +561,379 @@ class _AnalysisOptions:
             "cmyk_method": self.cmyk_method,
             "input_profile": str(self.input_profile) if self.input_profile is not None else None,
             "fail_fast": self.fail_fast,
+            "alpha_policy": self.alpha_policy,
+            "background": self.background,
+            "max_pixels": self.max_pixels,
+            "max_memory_mb": self.max_memory_mb,
+            "time_budget_seconds": self.time_budget_seconds,
+            "allow_large_images": self.allow_large_images,
         }
+
+
+_PixelLimitKind = Literal["pillow_default", "pillow_hard", "max_pixels", "max_memory_mb"]
+
+# Lower priority values win ties in _effective_pixel_limit: explicit budgets
+# precede Pillow's ceiling, and max_pixels precedes max_memory_mb.
+_PIXEL_LIMIT_PRIORITY: dict[_PixelLimitKind, int] = {
+    "max_pixels": 0,
+    "max_memory_mb": 1,
+    "pillow_default": 2,
+    "pillow_hard": 2,
+}
+
+
+@dataclass(frozen=True)
+class _PixelLimit:
+    """Effective pixel limit and the configuration source that set it.
+
+    Attributes:
+        limit: Maximum allowed pixel count.
+        source: Human-readable source that established the limit.
+        kind: Limit kind: 'pillow_default', 'pillow_hard', 'max_pixels',
+            or 'max_memory_mb'.
+        ties_pillow_default: Whether an explicit budget equals Pillow's
+            active default limit while allow_large_images is False. Raising
+            that budget alone still meets Pillow's default ceiling.
+    """
+
+    limit: int
+    source: str
+    kind: _PixelLimitKind
+    ties_pillow_default: bool = False
+
+
+def _effective_pixel_limit(
+    max_pixels: int | None,
+    max_memory_mb: int | None,
+    allow_large_images: bool = False,
+) -> _PixelLimit | None:
+    """Return the effective pixel limit and the source that set it.
+
+    Candidates are an explicit max_pixels budget, the pixel cap derived
+    from max_memory_mb at four bytes per pixel, and Pillow's pixel ceiling.
+    The ceiling is Image.MAX_IMAGE_PIXELS when allow_large_images is False
+    and twice that value when it is True; a None MAX_IMAGE_PIXELS disables
+    the ceiling. The smallest limit wins; ties are broken by source
+    priority: max_pixels, then max_memory_mb, then Pillow's ceiling, so
+    the error message names a budget the caller can raise. Explicit
+    budgets also record when they equal Pillow's active default ceiling
+    so guidance can mention --allow-large-images.
+
+    Args:
+        max_pixels: Optional maximum image pixel count.
+        max_memory_mb: Optional decoded-image memory budget in MiB.
+        allow_large_images: Whether images in Pillow's warning band up to
+            twice its default pixel limit are allowed.
+
+    Returns:
+        The winning limit record, or None when Pillow's check is disabled
+        and no explicit budget is set.
+    """
+    base = Image.MAX_IMAGE_PIXELS
+    candidates: list[_PixelLimit] = []
+    if max_pixels is not None:
+        candidates.append(
+            _PixelLimit(
+                limit=max_pixels,
+                source="--max-pixels",
+                kind="max_pixels",
+                ties_pillow_default=(
+                    base is not None and not allow_large_images and max_pixels == base
+                ),
+            )
+        )
+    if max_memory_mb is not None:
+        derived = max_memory_mb * 1024 * 1024 // 4
+        candidates.append(
+            _PixelLimit(
+                limit=derived,
+                source=(
+                    f"--max-memory-mb {max_memory_mb} MB "
+                    f"(derived {derived} pixels at 4 bytes per pixel)"
+                ),
+                kind="max_memory_mb",
+                ties_pillow_default=(
+                    base is not None and not allow_large_images and derived == base
+                ),
+            )
+        )
+    if base is not None:
+        if allow_large_images:
+            candidates.append(
+                _PixelLimit(
+                    limit=2 * base,
+                    source="Pillow's hard limit, twice its default limit",
+                    kind="pillow_hard",
+                )
+            )
+        else:
+            candidates.append(
+                _PixelLimit(
+                    limit=base,
+                    source="Pillow's default pixel limit",
+                    kind="pillow_default",
+                )
+            )
+    return min(
+        candidates,
+        key=lambda candidate: (candidate.limit, _PIXEL_LIMIT_PRIORITY[candidate.kind]),
+        default=None,
+    )
+
+
+def _pixel_count_prefix(pixels: int | None, limit: int) -> str:
+    """Return the opening clause naming the pixel count and effective limit.
+
+    Args:
+        pixels: Image pixel count, or None when unavailable.
+        limit: Effective pixel limit.
+
+    Returns:
+        Opening error clause with or without the actual pixel count.
+    """
+    if pixels is None:
+        return f"Image exceeds the effective limit of {limit} pixels"
+    return f"Image has {pixels} pixels, exceeding the effective limit of {limit} pixels"
+
+
+def _budget_option(kind: str) -> str:
+    """Return the CLI budget flag for an explicit pixel limit kind.
+
+    Args:
+        kind: Pixel limit kind from _PixelLimit.
+
+    Returns:
+        CLI flag naming the explicit budget.
+
+    Raises:
+        ValueError: If kind is not an explicit budget kind.
+    """
+    if kind == "max_pixels":
+        return "--max-pixels"
+    if kind == "max_memory_mb":
+        return "--max-memory-mb"
+    raise ValueError(f"Unsupported pixel limit kind: {kind}")
+
+
+def _image_limit_error(pixels: int | None, pixel_limit: _PixelLimit) -> ImageLimitError:
+    """Build a clear resource-limit error for an oversized image.
+
+    Args:
+        pixels: Image pixel count, or None when Pillow's message did not
+            include a parsable count.
+        pixel_limit: Effective limit and its source.
+
+    Returns:
+        ImageLimitError naming the pixel count, limit, source, and next step.
+    """
+    actual = _pixel_count_prefix(pixels, pixel_limit.limit)
+    limit = pixel_limit.limit
+    if pixel_limit.kind == "pillow_default":
+        next_step = (
+            "Downscale the image, or pass --allow-large-images to accept images in "
+            f"Pillow's warning band up to {2 * limit} pixels (twice the default limit)."
+        )
+    elif pixel_limit.kind == "pillow_hard":
+        next_step = "Downscale the image because Pillow rejects images above its hard limit."
+    else:
+        option = _budget_option(pixel_limit.kind)
+        if pixel_limit.ties_pillow_default:
+            next_step = (
+                f"Downscale the image, or raise the {option} budget and pass "
+                "--allow-large-images to accept images in Pillow's warning band up to "
+                f"{2 * limit} pixels (twice the default limit)."
+            )
+        else:
+            next_step = f"Downscale the image or raise the {option} budget."
+    return ImageLimitError(f"{actual} ({pixel_limit.source}). {next_step}")
+
+
+def _hard_threshold_error(
+    pixels: int | None,
+    default_limit: int,
+    hard_limit: int,
+) -> ImageLimitError:
+    """Build a hard-threshold error when Pillow's default limit is effective.
+
+    Args:
+        pixels: Image pixel count, or None when unavailable.
+        default_limit: Pillow's active default pixel limit.
+        hard_limit: Pillow's hard pixel limit, twice the default.
+
+    Returns:
+        ImageLimitError naming the default effective limit, hard limit, and
+        downscale guidance.
+    """
+    actual = _pixel_count_prefix(pixels, default_limit)
+    return ImageLimitError(
+        f"{actual} (Pillow's default pixel limit). "
+        f"Pillow's hard limit is {hard_limit} pixels (twice its default limit). "
+        "Downscale the image because Pillow rejects images above its hard limit."
+    )
+
+
+def _explicit_budget_hard_limit_error(
+    pixels: int | None,
+    pixel_limit: _PixelLimit,
+    hard_limit: int | None,
+) -> ImageLimitError:
+    """Build a hard-threshold error when an explicit budget is effective.
+
+    Args:
+        pixels: Image pixel count, or None when unavailable.
+        pixel_limit: Effective explicit budget and its source.
+        hard_limit: Parsed Pillow hard limit, or None when unavailable.
+
+    Returns:
+        ImageLimitError naming the explicit budget, Pillow's hard limit when
+        known, and downscale guidance. A budget at or above the hard limit
+        receives downscale-only guidance because raising it cannot help.
+    """
+    actual = _pixel_count_prefix(pixels, pixel_limit.limit)
+    if hard_limit is not None and pixel_limit.limit >= hard_limit:
+        return ImageLimitError(
+            f"{actual} ({pixel_limit.source}). "
+            f"Downscale the image because it exceeds Pillow's hard limit of {hard_limit} pixels."
+        )
+    option = _budget_option(pixel_limit.kind)
+    hard_note = (
+        f" Pillow's hard limit is {hard_limit} pixels (twice its default limit)."
+        if hard_limit is not None
+        else ""
+    )
+    return ImageLimitError(
+        f"{actual} ({pixel_limit.source}).{hard_note} "
+        f"Downscale the image or raise the {option} budget; images above Pillow's hard limit "
+        "still require downscaling even if the budget is raised."
+    )
+
+
+def _translate_decompression_bomb_error(
+    exc: Image.DecompressionBombError | Image.DecompressionBombWarning,
+    pixel_limit: _PixelLimit | None,
+) -> ImageLimitError:
+    """Translate Pillow's decompression-bomb error or warning into ImageLimitError.
+
+    Pillow raises DecompressionBombError above twice its configured pixel
+    limit, regardless of whether the warning band was allowed, and emits
+    DecompressionBombWarning in the warning band or raises it when warning
+    filters treat warnings as errors. Pixel count and, for errors, hard limit
+    are parsed from Pillow's message when available, with safe fallbacks;
+    warning messages report the default limit, so the hard limit is derived
+    from the effective limit. Raw Pillow wording is replaced with the
+    package's resource-limit message. An explicit effective budget is
+    preserved rather than being replaced by the parsed hard limit.
+
+    Args:
+        exc: Error or warning raised by Pillow.
+        pixel_limit: Precomputed effective limit. Explicit budgets retain
+            their source; Pillow ceilings select default or hard-threshold
+            wording.
+
+    Returns:
+        ImageLimitError with a clear limit message.
+    """
+    message = str(exc)
+    size_match = _PILLOW_SIZE_PATTERN.search(message)
+    pixels = int(size_match.group(1)) if size_match is not None else None
+    limit_match = _PILLOW_LIMIT_PATTERN.search(message)
+    # Pillow's warning message reports its default limit, not the hard limit
+    # that appears in DecompressionBombError messages.
+    hard_limit = (
+        int(limit_match.group(1))
+        if limit_match is not None and not isinstance(exc, Image.DecompressionBombWarning)
+        else None
+    )
+
+    if pixel_limit is not None and pixel_limit.kind in {"max_pixels", "max_memory_mb"}:
+        return _explicit_budget_hard_limit_error(pixels, pixel_limit, hard_limit)
+    if pixel_limit is not None and pixel_limit.kind == "pillow_hard":
+        return _image_limit_error(pixels, pixel_limit)
+    if pixel_limit is not None:
+        default_limit = pixel_limit.limit
+    elif hard_limit is not None:
+        default_limit = hard_limit // 2
+    elif pixels is None:
+        return ImageLimitError("Image exceeds Pillow's pixel limit; downscale the image.")
+    else:
+        return ImageLimitError(
+            f"Image has {pixels} pixels, exceeding Pillow's pixel limit; downscale the image."
+        )
+    if hard_limit is None:
+        hard_limit = 2 * default_limit
+    return _hard_threshold_error(pixels, default_limit, hard_limit)
+
+
+def _open_image_header(file_path: Path) -> Image.Image:
+    """Open an image lazily under the process-wide header-read guard.
+
+    Warning filters are process-global, so the brief Image.open header read
+    and its DecompressionBombWarning suppression are serialized with a
+    module lock among package calls. Pillow's MAX_IMAGE_PIXELS is never
+    modified. The lock and warning window cover the header read; when
+    allow_large_images accepts a warning-band image, decode and conversion
+    are separately guarded under the same lock and warning suppression in
+    _open_analysis_image. Decoding and conversion for all other images run
+    outside the lock and warning window so long work does not block other
+    analyses or suppress unrelated warnings.
+    """
+    # Pillow checks its global pixel limit while reading the header. The
+    # warning band is ignored here so the explicit size check in the caller
+    # decides warning-band policy with the effective limit.
+    with _IMAGE_OPEN_LOCK, warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        return Image.open(file_path)
 
 
 def _open_analysis_image(
     file_path: Path,
     input_profile: str | Path | None,
     raise_errors: bool,
+    pixel_limit: _PixelLimit | None,
+    allow_large_images: bool,
 ) -> tuple[Image.Image, ProfileRecord, str, tuple[int, int]] | None:
-    """Open and convert one image, retaining its source metadata."""
+    """Open, size-check, and convert one image, retaining source metadata.
+
+    Image.open reads only the header lazily. The pixel count from image.size
+    is checked against the effective limit before any decode, convert, or
+    alpha composition. When allow_large_images accepts a warning-band image,
+    decode and conversion run under the same serialized lock and
+    warning-suppression guard as the header read because Pillow rechecks its
+    global pixel limit while decoding some formats (TIFF, GIF seek paths,
+    and MPO). Decoding and conversion for all other images run outside the
+    lock and warning window. Pillow's DecompressionBombError and
+    DecompressionBombWarning are translated into ImageLimitError.
+    """
     try:
-        with Image.open(file_path) as img:
-            original_format = img.format or "UNKNOWN"
-            dimensions = img.size
-            image, input_profile_record = convert_image_to_srgb(img, input_profile)
+        image_source = _open_image_header(file_path)
+        with image_source:
+            original_format = image_source.format or "UNKNOWN"
+            dimensions = image_source.size
+            pixels = dimensions[0] * dimensions[1]
+            if pixel_limit is not None and pixels > pixel_limit.limit:
+                raise _image_limit_error(pixels, pixel_limit)
+            pillow_limit = Image.MAX_IMAGE_PIXELS
+            allowed_warning_band = (
+                pillow_limit is not None and pixels > pillow_limit and allow_large_images
+            )
+            if not allowed_warning_band:
+                image, input_profile_record = convert_image_to_srgb(image_source, input_profile)
+            else:
+                # Formats such as TIFF, GIF seek paths, and MPO recheck
+                # Pillow's global limit during decode, so the opt-in warning
+                # band needs suppression and the lock around decode too.
+                with _IMAGE_OPEN_LOCK, warnings.catch_warnings():
+                    warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                    image, input_profile_record = convert_image_to_srgb(image_source, input_profile)
     except InputProfileError:
         raise
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        error = _translate_decompression_bomb_error(exc, pixel_limit)
+        if raise_errors:
+            raise error from exc
+        logger.error(f"Error opening {file_path}: {error}")
+        return None
+    except (OSError, ValueError) as exc:
         if raise_errors:
             raise
         logger.error(f"Error opening {file_path}: {exc}")
@@ -323,21 +941,44 @@ def _open_analysis_image(
     return image, input_profile_record, original_format, dimensions
 
 
-def _weighted_entries(rgb_counts: dict[RGB, int]) -> list[tuple[RGB, float]]:
-    """Convert visible RGB counts to percentage weights."""
+def _analysis_entries(
+    rgb_counts: dict[RGB, int],
+    *,
+    unbounded: bool,
+) -> tuple[list[tuple[RGB, float]], TruncationRecord | None]:
+    """Convert visible RGB counts to weighted entries for analysis.
+
+    Unbounded runs with more unique colors than ANALYSIS_COLOR_LIMIT keep
+    only the most frequent colors (ties broken by RGB tuple) so per-color
+    enrichment stays bounded. Weights remain percentages of all visible
+    pixels, including pixels of omitted colors.
+    """
     visible_pixels = sum(rgb_counts.values())
-    return [
-        (rgb, round(100 * count / visible_pixels, 2) if visible_pixels else 0.0)
-        for rgb, count in rgb_counts.items()
+    if not visible_pixels:
+        return [], None
+    truncation: TruncationRecord | None = None
+    limited_counts = rgb_counts
+    if unbounded and len(rgb_counts) > ANALYSIS_COLOR_LIMIT:
+        ranked = sorted(rgb_counts.items(), key=lambda item: (-item[1], item[0]))
+        limited_counts = dict(ranked[:ANALYSIS_COLOR_LIMIT])
+        truncation = TruncationRecord(limit=ANALYSIS_COLOR_LIMIT, original_count=len(rgb_counts))
+    entries = [
+        (rgb, round(100 * count / visible_pixels, 2)) for rgb, count in limited_counts.items()
     ]
+    return entries, truncation
 
 
 def _extract_legacy_entries(
     image: Image.Image,
     file_path: Path,
     max_colors: int | str,
-) -> list[tuple[RGB, float]]:
-    """Extract exact or median-cut entries with the legacy pipeline."""
+    deadline: float | None,
+    budget_seconds: float | None,
+) -> tuple[list[tuple[RGB, float]], TruncationRecord | None]:
+    """Extract exact or median-cut entries with the legacy pipeline.
+
+    The deadline is checked after visible-color counting.
+    """
     if isinstance(max_colors, str):
         if _unique_visible_exceeds(image, AUTO_PALETTE_THRESHOLD):
             logger.info(
@@ -347,15 +988,25 @@ def _extract_legacy_entries(
             image = _quantize_preserving_alpha(image, AUTO_PALETTE_SIZE)
     elif max_colors > 0:
         image = _quantize_preserving_alpha(image, max_colors)
-    return _weighted_entries(_count_visible_rgb(image))
+    rgb_counts = _count_visible_rgb(image)
+    _raise_if_budget_exceeded(file_path, deadline, budget_seconds)
+    return _analysis_entries(rgb_counts, unbounded=max_colors == 0)
 
 
 def _extract_perceptual_entries(
     image: Image.Image,
     max_colors: int | str,
-) -> tuple[list[tuple[RGB, float]], int | None]:
-    """Extract exact or clustered entries with the perceptual pipeline."""
+    file_path: Path | None,
+    deadline: float | None,
+    budget_seconds: float | None,
+) -> tuple[list[tuple[RGB, float]], int | None, TruncationRecord | None]:
+    """Extract exact or clustered entries with the perceptual pipeline.
+
+    The deadline is checked after visible-color counting and again after
+    clustering when clustering runs.
+    """
     rgb_counts = _count_visible_rgb(image)
+    _raise_if_budget_exceeded(file_path, deadline, budget_seconds)
     if isinstance(max_colors, str):
         k = None if len(rgb_counts) <= AUTO_PALETTE_THRESHOLD else AUTO_PALETTE_SIZE
     elif max_colors == 0:
@@ -363,25 +1014,74 @@ def _extract_perceptual_entries(
     else:
         k = max_colors
     if k is None or len(rgb_counts) <= k:
-        return _weighted_entries(rgb_counts), None
+        entries, truncation = _analysis_entries(rgb_counts, unbounded=k is None)
+        return entries, None, truncation
     clusters = clustering.extract_palette(
         rgb_counts,
         k,
         seed=clustering.KMEANS_SEED,
         distance=color_spaces.DEFAULT_DISTANCE,
     )
-    return [(cluster.rgb, cluster.weight) for cluster in clusters], k
+    _raise_if_budget_exceeded(file_path, deadline, budget_seconds)
+    return [(cluster.rgb, cluster.weight) for cluster in clusters], k, None
 
 
 def _extract_entries(
     image: Image.Image,
     file_path: Path,
     options: _AnalysisOptions,
-) -> tuple[list[tuple[RGB, float]], int | None]:
-    """Extract palette entries with the selected engine."""
+    deadline: float | None,
+) -> tuple[list[tuple[RGB, float]], int | None, TruncationRecord | None]:
+    """Extract palette entries with the selected engine, enforcing the deadline."""
+    background_rgb = (
+        ColorConverter.hex_to_rgb(cast(str, options.background))
+        if options.alpha_policy == "composite"
+        else None
+    )
+    image = _apply_alpha_policy(image, options.alpha_policy, background_rgb)
     if options.extractor == "legacy":
-        return _extract_legacy_entries(image, file_path, options.max_colors), None
-    return _extract_perceptual_entries(image, options.max_colors)
+        entries, analysis_truncation = _extract_legacy_entries(
+            image,
+            file_path,
+            options.max_colors,
+            deadline=deadline,
+            budget_seconds=options.time_budget_seconds,
+        )
+        return entries, None, analysis_truncation
+    return _extract_perceptual_entries(
+        image,
+        options.max_colors,
+        file_path=file_path,
+        deadline=deadline,
+        budget_seconds=options.time_budget_seconds,
+    )
+
+
+def _raise_if_budget_exceeded(
+    file_path: Path | None,
+    deadline: float | None,
+    budget_seconds: float | None,
+) -> None:
+    """Raise TimeoutError when the wall-clock analysis deadline has passed.
+
+    Cooperative checks run at phase boundaries; a single decode, counting,
+    or clustering pass is not interrupted mid-step.
+
+    Args:
+        file_path: Image being analyzed, used in the error message.
+        deadline: Monotonic deadline in seconds, or None when no time
+            budget is set.
+        budget_seconds: Configured budget in seconds for the message.
+
+    Raises:
+        TimeoutError: If a deadline is set and has already passed.
+    """
+    if deadline is not None and time.monotonic() > deadline:
+        if budget_seconds == 1:
+            budget_text = "1 second"
+        else:
+            budget_text = f"{budget_seconds} seconds"
+        raise TimeoutError(f"Analysis of {file_path} exceeded the time budget of {budget_text}")
 
 
 def _build_image_info(
@@ -392,8 +1092,11 @@ def _build_image_info(
     entries: list[tuple[RGB, float]],
     effective_k: int | None,
     options: _AnalysisOptions,
+    analysis_truncation: TruncationRecord | None,
+    deadline: float | None,
 ) -> ImageInfo:
-    """Enrich and assemble one analyzed image result."""
+    """Enrich and assemble one analyzed image result, enforcing the time budget."""
+    _raise_if_budget_exceeded(file_path, deadline, options.time_budget_seconds)
     if not entries:
         logger.warning(f"{file_path} has no visible (non-transparent) pixels")
 
@@ -419,6 +1122,7 @@ def _build_image_info(
     for idx, ((rgb, weight), cmyk) in enumerate(
         tqdm(zip(entries, cmyk_values), total=len(entries), desc="Analyzing colors")
     ):
+        _raise_if_budget_exceeded(file_path, deadline, options.time_budget_seconds)
         harmonies = (
             ColorHarmony.find_harmonies(rgb, engine=options.harmony_engine)
             if idx < HARMONY_LIMIT
@@ -436,6 +1140,7 @@ def _build_image_info(
             )
         )
 
+    _raise_if_budget_exceeded(file_path, deadline, options.time_budget_seconds)
     return ImageInfo(
         filename=file_path.name,
         dimensions=dimensions,
@@ -445,7 +1150,7 @@ def _build_image_info(
         cmyk_profile=cmyk_record,
         input_profile=input_profile_record,
         sort_by=options.sort_by,
-        run_configuration=options.run_configuration(effective_k),
+        run_configuration=options.run_configuration(effective_k, analysis_truncation),
     )
 
 
@@ -575,6 +1280,12 @@ class ImageAnalyzer:
         cmyk_profile: str | Path | None = None,
         cmyk_method: str = "icc",
         input_profile: str | Path | None = None,
+        alpha_policy: str = "visible",
+        background: str | None = None,
+        max_pixels: int | None = None,
+        max_memory_mb: int | None = None,
+        time_budget_seconds: float | None = None,
+        allow_large_images: bool = False,
         _raise_errors: bool = False,
     ) -> ImageInfo | None:
         """Analyze colors in an image file.
@@ -589,7 +1300,8 @@ class ImageAnalyzer:
                 unique visible color when there are at most 256, and otherwise
                 reduces to a bounded 32-color palette. An integer N (1-256)
                 always reduces to at most N colors; 0 disables palette
-                reduction entirely (unbounded output).
+                reduction entirely (unbounded output), capped at
+                ANALYSIS_COLOR_LIMIT colors before enrichment.
             extractor: Palette extraction engine. 'perceptual' (default)
                 clusters colors with deterministic k-means++ in OKLab and
                 merges near-duplicates at CIEDE2000 2.2; reported weights
@@ -609,12 +1321,43 @@ class ImageAnalyzer:
             input_profile: Optional path to a source ICC profile. It overrides
                 an embedded profile. Untagged CMYK images use the bundled
                 FOGRA39 profile; other untagged images are assumed to be sRGB.
+            alpha_policy: Alpha handling policy. 'visible' (default) counts
+                pixels with any nonzero alpha using their original RGB
+                channels. 'composite' composites pixels with any nonzero
+                alpha over background before palette weighting and WCAG/APCA
+                contrast. Fully transparent pixels (alpha 0) are excluded in
+                both policies.
+            background: Background color used with alpha_policy='composite',
+                as a 3- or 6-digit hex string with an optional leading '#'.
+                Normalized to lowercase #rrggbb in recorded outputs. Must be
+                omitted when alpha_policy='visible'.
+            max_pixels: Optional maximum image width times height in pixels.
+                Checked after the header read and before decoding. Pillow's
+                pixel limit remains active and the smallest limit wins.
+                Pillow's global limit is never modified.
+            max_memory_mb: Optional approximate decoded-image memory budget in
+                MiB, converted to a pixel cap at four bytes per pixel. When
+                both pixel budgets are set, the smaller limit applies.
+            time_budget_seconds: Optional positive cooperative wall-clock
+                budget in seconds. The deadline is checked at phase
+                boundaries: after open and convert, after visible-color
+                counting, before and after clustering, and before, during,
+                and after per-color enrichment. A single decode, counting,
+                or clustering pass cannot be interrupted mid-step.
+            allow_large_images: Whether images in Pillow's warning band above
+                its default pixel limit, up to twice that limit, are allowed.
+                Defaults to False, which rejects warning-band images before
+                decoding. When True, images above twice Pillow's default
+                limit still fail. Explicit max_pixels and max_memory_mb
+                budgets still apply.
             _raise_errors: Internal flag used by batch processing to retain
                 per-file exception details.
 
         Returns:
             ImageInfo object containing analysis results, or None if analysis
-            fails. Weights are percentages of the visible (non-transparent)
+            fails, including when an image exceeds the effective pixel limit,
+            Pillow raises its decompression-bomb error, or the time budget is
+            exceeded. Weights are percentages of the visible (non-transparent)
             pixels. A fully transparent image yields an ImageInfo with an
             empty colors list and dominant_color=None.
 
@@ -623,8 +1366,19 @@ class ImageAnalyzer:
                 max_colors is neither 'auto' nor an integer in 0-256, if
                 extractor is not 'perceptual' or 'legacy', if
                 harmony_engine is not 'oklch' or 'hsv_legacy', if
-                cmyk_method is not 'icc' or 'device_naive', or if a custom
-                cmyk_profile cannot build an sRGB to CMYK transform.
+                cmyk_method is not 'icc' or 'device_naive', if max_pixels or
+                max_memory_mb is not a positive integer, if
+                time_budget_seconds is not a positive finite number, if
+                allow_large_images is not a boolean, if
+                alpha_policy is not 'visible' or 'composite', if
+                background is set with alpha_policy='visible', if
+                alpha_policy='composite' omits background, if background is
+                not a valid hex color string, or if a custom cmyk_profile
+                cannot build an sRGB to CMYK transform.
+            ImageLimitError: If _raise_errors is True and the image exceeds
+                the effective pixel limit, including Pillow's hard threshold.
+            TimeoutError: If _raise_errors is True and the time budget is
+                exceeded.
             OSError: If a custom cmyk_profile or input_profile path cannot
                 be opened or parsed.
             RuntimeError: If managed ingestion or ICC CMYK conversion
@@ -638,23 +1392,55 @@ class ImageAnalyzer:
             cmyk_profile=cmyk_profile,
             cmyk_method=cmyk_method,
             input_profile=input_profile,
+            alpha_policy=alpha_policy,
+            background=background,
+            max_pixels=max_pixels,
+            max_memory_mb=max_memory_mb,
+            time_budget_seconds=time_budget_seconds,
+            allow_large_images=allow_large_images,
         )
-        options.validate()
+        normalized_background = options.validate()
+        options = replace(options, background=normalized_background)
         file_path = Path(file_path)
-        opened = _open_analysis_image(file_path, input_profile, _raise_errors)
-        if opened is None:
-            return None
-        image, input_profile_record, original_format, dimensions = opened
-        entries, effective_k = _extract_entries(image, file_path, options)
-        return _build_image_info(
-            file_path,
-            dimensions,
-            original_format,
-            input_profile_record,
-            entries,
-            effective_k,
-            options,
+        deadline = (
+            time.monotonic() + options.time_budget_seconds
+            if options.time_budget_seconds is not None
+            else None
         )
+        pixel_limit = _effective_pixel_limit(
+            options.max_pixels, options.max_memory_mb, options.allow_large_images
+        )
+        try:
+            opened = _open_analysis_image(
+                file_path,
+                input_profile,
+                _raise_errors,
+                pixel_limit=pixel_limit,
+                allow_large_images=options.allow_large_images,
+            )
+            if opened is None:
+                return None
+            image, input_profile_record, original_format, dimensions = opened
+            _raise_if_budget_exceeded(file_path, deadline, options.time_budget_seconds)
+            entries, effective_k, analysis_truncation = _extract_entries(
+                image, file_path, options, deadline=deadline
+            )
+            return _build_image_info(
+                file_path,
+                dimensions,
+                original_format,
+                input_profile_record,
+                entries,
+                effective_k,
+                options,
+                analysis_truncation,
+                deadline,
+            )
+        except TimeoutError as exc:
+            if _raise_errors:
+                raise
+            logger.error(str(exc))
+            return None
 
     def save_analysis(
         self,
@@ -725,11 +1511,25 @@ class ImageAnalyzer:
                 cmyk_profile=options.cmyk_profile,
                 cmyk_method=options.cmyk_method,
                 input_profile=options.input_profile,
+                alpha_policy=options.alpha_policy,
+                background=options.background,
+                max_pixels=options.max_pixels,
+                max_memory_mb=options.max_memory_mb,
+                time_budget_seconds=options.time_budget_seconds,
+                allow_large_images=options.allow_large_images,
                 _raise_errors=True,
             )
         except InputProfileError:
             raise
-        except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as exc:
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+            # analyze_image translates these when _raise_errors is true; keep
+            # any escaping bomb error or warning free of raw Pillow wording.
+            pixel_limit = _effective_pixel_limit(
+                options.max_pixels, options.max_memory_mb, options.allow_large_images
+            )
+            error = _translate_decompression_bomb_error(exc, pixel_limit)
+            return _failed_batch_outcome(file_path, "analysis", error)
+        except (OSError, ValueError, RuntimeError) as exc:
             return _failed_batch_outcome(file_path, "analysis", exc)
         if image_info is None:
             return _failed_batch_outcome(file_path, "analysis", RuntimeError("no result returned"))
@@ -768,6 +1568,12 @@ class ImageAnalyzer:
         cmyk_method: str = "icc",
         input_profile: str | Path | None = None,
         fail_fast: bool = False,
+        alpha_policy: str = "visible",
+        background: str | None = None,
+        max_pixels: int | None = None,
+        max_memory_mb: int | None = None,
+        time_budget_seconds: float | None = None,
+        allow_large_images: bool = False,
     ) -> BatchResult:
         """Process all supported images in a directory recursively.
 
@@ -788,11 +1594,25 @@ class ImageAnalyzer:
                 as in analyze_image.
             fail_fast: Stop after the first analysis or save failure. Remaining
                 supported inputs are marked skipped.
+            alpha_policy: Alpha handling policy, as in analyze_image.
+            background: Background color for alpha_policy='composite', as in
+                analyze_image.
+            max_pixels: Optional maximum image pixel count per image, as in
+                analyze_image.
+            max_memory_mb: Optional decoded-image memory budget per image, as
+                in analyze_image.
+            time_budget_seconds: Optional cooperative wall-clock budget per
+                image, as in analyze_image.
+            allow_large_images: Whether images in Pillow's warning band above
+                its default pixel limit, up to twice that limit, are allowed,
+                as in analyze_image.
 
         Returns:
             BatchResult with summary counts, per-input outcomes, and the run
             manifest path. Unsupported files are excluded from the input list.
-            Without fail_fast, per-file failures do not stop the batch.
+            Without fail_fast, per-file failures do not stop the batch. Images
+            rejected by pixel, memory, or time limits become failed outcomes
+            with a clear reason while the batch continues.
 
         Raises:
             ValueError: If output_format is 'dataframe', if output_format is
@@ -813,9 +1633,16 @@ class ImageAnalyzer:
             input_profile=input_profile,
             output_format=output_format,
             fail_fast=fail_fast,
+            alpha_policy=alpha_policy,
+            background=background,
+            max_pixels=max_pixels,
+            max_memory_mb=max_memory_mb,
+            time_budget_seconds=time_budget_seconds,
+            allow_large_images=allow_large_images,
         )
         _validate_batch_output_format(options.output_format)
-        options.validate()
+        normalized_background = options.validate()
+        options = replace(options, background=normalized_background)
         input_dir = Path(input_dir)
         output_dir = Path(output_dir)
         if not input_dir.exists():

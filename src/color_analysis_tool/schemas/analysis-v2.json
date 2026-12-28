@@ -55,6 +55,18 @@
     "run_configuration": {
       "$ref": "#/$defs/runConfiguration"
     },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "dominant_color": {
       "oneOf": [
         {
@@ -272,6 +284,73 @@
               "type": "null"
             }
           ]
+        },
+        "alpha_policy": {
+          "description": "Alpha handling policy used for pixel extraction and contrast evaluation.",
+          "enum": ["visible", "composite"]
+        },
+        "background": {
+          "description": "Background color used by the composite alpha policy; null for the visible policy.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{6}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_pixels": {
+          "description": "Maximum image pixel count allowed per analysis; null when no pixel budget is set.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_memory_mb": {
+          "description": "Decoded-image memory budget in MiB; null when no memory budget is set.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time_budget_seconds": {
+          "description": "Cooperative wall-clock analysis budget in seconds, checked at phase boundaries; null when no time budget is set.",
+          "oneOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "analysis_truncation": {
+          "description": "Analysis-time color cap applied to unbounded runs; null when every color was enriched.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/truncation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_large_images": {
+          "description": "Whether images in Pillow's warning band above its default pixel limit, up to twice that limit, were allowed.",
+          "type": "boolean"
         }
       }
     },
@@ -299,6 +378,25 @@
         "ratio": {
           "type": "number",
           "minimum": 0
+        },
+        "background": {
+          "enum": ["white", "black", "dominant_color"]
+        },
+        "scope": {
+          "const": "normal_text"
+        },
+        "thresholds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["aa", "aaa"],
+          "properties": {
+            "aa": {
+              "const": 4.5
+            },
+            "aaa": {
+              "const": 7.0
+            }
+          }
         },
         "aa": {
           "type": "boolean"
