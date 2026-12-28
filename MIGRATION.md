@@ -1,5 +1,51 @@
 # Migration Guides
 
+## Additive fields in analysis schema 2.0 and manifest schema 1.0
+
+The analysis schema version remains `2.0` and the batch manifest schema version
+remains `1.0`. New `limitations` and `assumptions` arrays, WCAG `background`,
+`scope`, and `thresholds` fields, `alpha_policy` and `background`
+run-configuration and manifest-option fields (the normalized `#rrggbb`
+compositing background or null), `max_pixels`, `max_memory_mb`, and
+`time_budget_seconds` run-configuration and manifest-option fields (positive
+integer or null, and positive finite number or null), `allow_large_images`
+run-configuration and manifest-option fields (boolean), `analysis_truncation` in
+the analysis run configuration (a `truncation`-shaped record or null), and the
+added DataFrame columns (including `alpha_policy` and `background`, bringing
+the table to 38 columns) are additive. The new schema properties are optional,
+so existing 2.0 analysis documents and 1.0 manifests continue to validate.
+Current outputs emit `alpha_policy`, `background`, the three budget options,
+`allow_large_images`, and `analysis_truncation` in every analysis document and
+`alpha_policy`, `background`, the three budget options, and `allow_large_images`
+in every batch manifest; consumers of older 2.0 or 1.0 documents should treat
+them as optional.
+
+If your code pins a copy of an earlier `analysis-v2.json` or
+`batch-manifest-v1.json` schema, refresh that copy from the packaged schemas
+before validating new output. The earlier schema files set
+`additionalProperties: false`, so they reject the new optional fields,
+including `alpha_policy`, `background`, the budget options, `allow_large_images`,
+and `analysis_truncation`. Existing documents remain valid against the updated
+schemas.
+
+### Resource-limit and time-budget behavior
+
+Images above Pillow’s default `Image.MAX_IMAGE_PIXELS` (89,478,485 pixels,
+~89 MP) fail by default, including the warning band up to twice that limit.
+Pass `--allow-large-images` or `allow_large_images=True` to accept
+warning-band images up to twice the default; images above twice the default
+still fail, and explicit `--max-pixels` and `--max-memory-mb` budgets still
+apply. The package never modifies `Image.MAX_IMAGE_PIXELS`: it checks the lazy
+header’s pixel count before decoding and translates Pillow’s hard-threshold
+error into the exported `ImageLimitError` (a subclass of `OSError`) with a
+clear message. With `_raise_errors=True`, `analyze_image` raises
+`ImageLimitError`; otherwise it logs the error and returns `None`.
+
+`time_budget_seconds` is cooperative and checked at phase boundaries (after
+open and convert, after visible-color counting, before and after clustering,
+and before, during, and after color enrichment); a single decode, counting, or
+clustering pass is not interrupted mid-step.
+
 ## Analysis JSON schema 1.0 to 2.0
 
 Analysis JSON documents now report `schema_version: "2.0"` and validate
@@ -201,7 +247,6 @@ data under `$extensions["com.color-analysis-tool"]`.
 
 APCA values are experimental and are not a WCAG conformance criterion;
 do not cite them as conformance results.
-
 
 ## Legacy compatibility modules
 
