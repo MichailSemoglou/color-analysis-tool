@@ -899,6 +899,57 @@ class TestDecompressionBombGuard:
         )
         assert Image.MAX_IMAGE_PIXELS == 10
 
+    def test_explicit_sub_default_pixel_budget_in_warning_band_mentions_allow_large_images(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_pixels=5, _raise_errors=True)
+        message = str(excinfo.value)
+        assert message == (
+            "Image has 12 pixels, exceeding the effective limit of 5 pixels (--max-pixels). "
+            "Downscale the image, or raise the --max-pixels budget and pass "
+            "--allow-large-images to accept images in Pillow's warning band up to 20 pixels "
+            "(twice the default limit)."
+        )
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_explicit_sub_default_pixel_budget_at_or_below_default_keeps_short_message(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "small.png"
+        Image.new("RGB", (4, 2), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_pixels=5, _raise_errors=True)
+        message = str(excinfo.value)
+        assert message == (
+            "Image has 8 pixels, exceeding the effective limit of 5 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget."
+        )
+        assert "--allow-large-images" not in message
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_explicit_sub_default_pixel_budget_above_hard_ceiling_omits_allow_large_images(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        path = tmp_path / "huge.png"
+        Image.new("RGB", (4, 6), color=(255, 0, 0)).save(path)
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_pixels=5, _raise_errors=True)
+        message = str(excinfo.value)
+        assert message == (
+            "Image has 24 pixels, exceeding the effective limit of 5 pixels (--max-pixels). "
+            "Pillow's hard limit is 20 pixels (twice its default limit). "
+            "Downscale the image or raise the --max-pixels budget; images above Pillow's "
+            "hard limit still require downscaling even if the budget is raised."
+        )
+        assert "--allow-large-images" not in message
+        assert Image.MAX_IMAGE_PIXELS == 10
+
     def test_max_image_pixels_none_disables_pillow_ceiling(self, analyzer, red_image, monkeypatch):
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
         assert analyzer.analyze_image(red_image) is not None
@@ -1063,11 +1114,37 @@ class TestDecompressionBombGuard:
             ),
             (
                 12,
-                _PixelLimit(10, "--max-pixels", "max_pixels", ties_pillow_default=True),
+                _PixelLimit(10, "--max-pixels", "max_pixels", pillow_default_limit=10),
                 "Image has 12 pixels, exceeding the effective limit of 10 pixels "
                 "(--max-pixels). Downscale the image, or raise the --max-pixels budget "
                 "and pass --allow-large-images to accept images in Pillow's warning band "
                 "up to 20 pixels (twice the default limit).",
+            ),
+            (
+                12,
+                _PixelLimit(5, "--max-pixels", "max_pixels", pillow_default_limit=10),
+                "Image has 12 pixels, exceeding the effective limit of 5 pixels "
+                "(--max-pixels). Downscale the image, or raise the --max-pixels budget "
+                "and pass --allow-large-images to accept images in Pillow's warning band "
+                "up to 20 pixels (twice the default limit).",
+            ),
+            (
+                8,
+                _PixelLimit(5, "--max-pixels", "max_pixels", pillow_default_limit=10),
+                "Image has 8 pixels, exceeding the effective limit of 5 pixels "
+                "(--max-pixels). Downscale the image or raise the --max-pixels budget.",
+            ),
+            (
+                24,
+                _PixelLimit(5, "--max-pixels", "max_pixels", pillow_default_limit=10),
+                "Image has 24 pixels, exceeding the effective limit of 5 pixels "
+                "(--max-pixels). Downscale the image or raise the --max-pixels budget.",
+            ),
+            (
+                None,
+                _PixelLimit(5, "--max-pixels", "max_pixels", pillow_default_limit=10),
+                "Image exceeds the effective limit of 5 pixels (--max-pixels). "
+                "Downscale the image or raise the --max-pixels budget.",
             ),
             (
                 262656,
@@ -1075,7 +1152,7 @@ class TestDecompressionBombGuard:
                     262144,
                     "--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
                     "max_memory_mb",
-                    ties_pillow_default=True,
+                    pillow_default_limit=262144,
                 ),
                 "Image has 262656 pixels, exceeding the effective limit of 262144 pixels "
                 "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
@@ -1139,7 +1216,7 @@ class TestResourceBudgets:
             limit=10, source="Pillow's default pixel limit", kind="pillow_default"
         )
         assert _effective_pixel_limit(5, None) == _PixelLimit(
-            limit=5, source="--max-pixels", kind="max_pixels"
+            limit=5, source="--max-pixels", kind="max_pixels", pillow_default_limit=10
         )
         # The Pillow ceiling is tighter than the one-MiB memory cap.
         assert _effective_pixel_limit(None, 1) == _PixelLimit(
@@ -1152,7 +1229,7 @@ class TestResourceBudgets:
             limit=10,
             source="--max-pixels",
             kind="max_pixels",
-            ties_pillow_default=True,
+            pillow_default_limit=10,
         )
         assert _effective_pixel_limit(20, None, True) == _PixelLimit(
             limit=20, source="--max-pixels", kind="max_pixels"
@@ -1162,11 +1239,14 @@ class TestResourceBudgets:
             limit=262144,
             source="--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
             kind="max_memory_mb",
-            ties_pillow_default=True,
+            pillow_default_limit=262144,
         )
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10_000_000)
         assert _effective_pixel_limit(262144, 1) == _PixelLimit(
-            limit=262144, source="--max-pixels", kind="max_pixels"
+            limit=262144,
+            source="--max-pixels",
+            kind="max_pixels",
+            pillow_default_limit=10_000_000,
         )
 
     def test_effective_pixel_limit_with_allow_large_images_and_budgets(self, monkeypatch):

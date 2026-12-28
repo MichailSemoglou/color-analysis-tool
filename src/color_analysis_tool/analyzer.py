@@ -341,7 +341,10 @@ class RunConfiguration:
         background: Normalized lowercase #rrggbb background color for the
             'composite' policy, or None for the 'visible' policy.
         max_pixels: Maximum image pixel count allowed per analysis, or None.
-        max_memory_mb: Decoded-image memory budget in MiB, or None.
+        max_memory_mb: Decoded-image memory budget in MiB, or None. Under
+            alpha_policy='composite', temporary full-size RGBA and alpha
+            buffers can raise peak memory to roughly three times the decoded
+            image size.
         time_budget_seconds: Cooperative wall-clock analysis time budget in
             seconds, or None; checked at phase boundaries.
         analysis_truncation: Analysis-time color cap record, or None when
@@ -591,15 +594,17 @@ class _PixelLimit:
         source: Human-readable source that established the limit.
         kind: Limit kind: 'pillow_default', 'pillow_hard', 'max_pixels',
             or 'max_memory_mb'.
-        ties_pillow_default: Whether an explicit budget equals Pillow's
-            active default limit while allow_large_images is False. Raising
-            that budget alone still meets Pillow's default ceiling.
+        pillow_default_limit: Pillow's active default pixel limit when
+            allow_large_images is False, recorded on explicit budgets so
+            error guidance can mention --allow-large-images for images in
+            Pillow's warning band. None when the budget is not explicit,
+            allow_large_images is True, or Pillow's ceiling is disabled.
     """
 
     limit: int
     source: str
     kind: _PixelLimitKind
-    ties_pillow_default: bool = False
+    pillow_default_limit: int | None = None
 
 
 def _effective_pixel_limit(
@@ -616,12 +621,16 @@ def _effective_pixel_limit(
     the ceiling. The smallest limit wins; ties are broken by source
     priority: max_pixels, then max_memory_mb, then Pillow's ceiling, so
     the error message names a budget the caller can raise. Explicit
-    budgets also record when they equal Pillow's active default ceiling
-    so guidance can mention --allow-large-images.
+    budgets also record Pillow's active default ceiling when
+    allow_large_images is False so guidance can mention
+    --allow-large-images for images in the warning band.
 
     Args:
         max_pixels: Optional maximum image pixel count.
-        max_memory_mb: Optional decoded-image memory budget in MiB.
+        max_memory_mb: Optional decoded-image memory budget in MiB. Under
+            the composite alpha policy, temporary full-size RGBA and alpha
+            buffers can raise peak memory to roughly three times the decoded
+            image size.
         allow_large_images: Whether images in Pillow's warning band up to
             twice its default pixel limit are allowed.
 
@@ -630,6 +639,7 @@ def _effective_pixel_limit(
         and no explicit budget is set.
     """
     base = Image.MAX_IMAGE_PIXELS
+    explicit_pillow_default = None if allow_large_images else base
     candidates: list[_PixelLimit] = []
     if max_pixels is not None:
         candidates.append(
@@ -637,9 +647,7 @@ def _effective_pixel_limit(
                 limit=max_pixels,
                 source="--max-pixels",
                 kind="max_pixels",
-                ties_pillow_default=(
-                    base is not None and not allow_large_images and max_pixels == base
-                ),
+                pillow_default_limit=explicit_pillow_default,
             )
         )
     if max_memory_mb is not None:
@@ -652,9 +660,7 @@ def _effective_pixel_limit(
                     f"(derived {derived} pixels at 4 bytes per pixel)"
                 ),
                 kind="max_memory_mb",
-                ties_pillow_default=(
-                    base is not None and not allow_large_images and derived == base
-                ),
+                pillow_default_limit=explicit_pillow_default,
             )
         )
     if base is not None:
@@ -725,6 +731,8 @@ def _image_limit_error(pixels: int | None, pixel_limit: _PixelLimit) -> ImageLim
 
     Returns:
         ImageLimitError naming the pixel count, limit, source, and next step.
+        Explicit budgets include --allow-large-images guidance only when
+        Pillow's default ceiling applies and the image is in its warning band.
     """
     actual = _pixel_count_prefix(pixels, pixel_limit.limit)
     limit = pixel_limit.limit
@@ -737,11 +745,16 @@ def _image_limit_error(pixels: int | None, pixel_limit: _PixelLimit) -> ImageLim
         next_step = "Downscale the image because Pillow rejects images above its hard limit."
     else:
         option = _budget_option(pixel_limit.kind)
-        if pixel_limit.ties_pillow_default:
+        default_limit = pixel_limit.pillow_default_limit
+        if (
+            default_limit is not None
+            and pixels is not None
+            and default_limit < pixels <= 2 * default_limit
+        ):
             next_step = (
                 f"Downscale the image, or raise the {option} budget and pass "
                 "--allow-large-images to accept images in Pillow's warning band up to "
-                f"{2 * limit} pixels (twice the default limit)."
+                f"{2 * default_limit} pixels (twice the default limit)."
             )
         else:
             next_step = f"Downscale the image or raise the {option} budget."
@@ -1336,8 +1349,11 @@ class ImageAnalyzer:
                 pixel limit remains active and the smallest limit wins.
                 Pillow's global limit is never modified.
             max_memory_mb: Optional approximate decoded-image memory budget in
-                MiB, converted to a pixel cap at four bytes per pixel. When
-                both pixel budgets are set, the smaller limit applies.
+                MiB, converted to a pixel cap at four bytes per pixel. Under
+                alpha_policy='composite', temporary full-size RGBA and alpha
+                buffers can raise peak memory to roughly three times the
+                decoded image size. When both pixel budgets are set, the
+                smaller limit applies.
             time_budget_seconds: Optional positive cooperative wall-clock
                 budget in seconds. The deadline is checked at phase
                 boundaries: after open and convert, after visible-color
@@ -1600,7 +1616,9 @@ class ImageAnalyzer:
             max_pixels: Optional maximum image pixel count per image, as in
                 analyze_image.
             max_memory_mb: Optional decoded-image memory budget per image, as
-                in analyze_image.
+                in analyze_image; alpha_policy='composite' temporarily
+                allocates additional full-size RGBA and alpha buffers, so
+                allow roughly three times the decoded image size.
             time_budget_seconds: Optional cooperative wall-clock budget per
                 image, as in analyze_image.
             allow_large_images: Whether images in Pillow's warning band above

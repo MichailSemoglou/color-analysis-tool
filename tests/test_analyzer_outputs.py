@@ -1108,7 +1108,7 @@ class TestOutputLabels:
         content = (tmp_path / "red.png_analysis.txt").read_text()
         assert (
             "max_pixels=100, max_memory_mb=2, time_budget_seconds=5.0, "
-            "analysis_truncation=first 2 of 3 colors, allow_large_images=True"
+            "analysis_truncation=most frequent 2 of 3 colors, allow_large_images=True"
         ) in content
 
     def test_txt_records_cluster_count(self, analyzer, high_color_image, tmp_path):

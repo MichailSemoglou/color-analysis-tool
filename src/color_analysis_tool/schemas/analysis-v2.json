@@ -314,7 +314,7 @@
           ]
         },
         "max_memory_mb": {
-          "description": "Decoded-image memory budget in MiB; null when no memory budget is set.",
+          "description": "Decoded-image memory budget in MiB; composite alpha mode temporarily allocates additional full-size RGBA and alpha buffers, so allow roughly three times the decoded image size. Null when no memory budget is set.",
           "oneOf": [
             {
               "type": "integer",

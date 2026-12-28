@@ -419,7 +419,7 @@ def _run_configuration_summary(configuration: RunConfiguration) -> str:
     )
     analysis_truncation = configuration.analysis_truncation
     analysis_truncation_text = (
-        f"first {analysis_truncation.limit} of {analysis_truncation.original_count} colors"
+        f"most frequent {analysis_truncation.limit} of {analysis_truncation.original_count} colors"
         if analysis_truncation is not None
         else "none"
     )

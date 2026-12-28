@@ -196,7 +196,10 @@ For more information, visit: https://github.com/MichailSemoglou/color-analysis-t
         dest="max_memory_mb",
         help=(
             "Fail images whose decoded RGBA size would exceed MB MiB (four "
-            "bytes per pixel); with --max-pixels, the smaller limit applies"
+            "bytes per pixel); with --max-pixels, the smaller limit applies. "
+            "Composite alpha mode temporarily allocates additional full-size "
+            "RGBA and alpha buffers, so allow roughly three times the decoded "
+            "image size"
         ),
     )
     parser.add_argument(
