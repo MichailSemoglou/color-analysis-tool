@@ -115,6 +115,10 @@ _BACKGROUND_HEX_PATTERN = re.compile(r"^#[0-9a-f]{6}$")
 _PILLOW_SIZE_PATTERN = re.compile(r"Image size \((\d+) pixels\)")
 _PILLOW_LIMIT_PATTERN = re.compile(r"exceeds limit of (\d+) pixels")
 
+# WebP canvas dimensions are stored in the first 30 bytes of the RIFF
+# container: VP8 and VP8X need all 30 bytes and VP8L needs 25.
+_WEBP_HEADER_BYTES = 30
+
 # Number of top colors for which harmonies are computed
 HARMONY_LIMIT = 50
 
@@ -821,6 +825,23 @@ def _explicit_budget_hard_limit_error(
     )
 
 
+def _generic_pillow_limit_error(pixels: int | None) -> ImageLimitError:
+    """Build generic Pillow pixel-limit guidance without a parsed limit.
+
+    Args:
+        pixels: Image pixel count, or None when unavailable.
+
+    Returns:
+        ImageLimitError naming the pixel count when available and telling
+        the caller to downscale.
+    """
+    if pixels is None:
+        return ImageLimitError("Image exceeds Pillow's pixel limit; downscale the image.")
+    return ImageLimitError(
+        f"Image has {pixels} pixels, exceeding Pillow's pixel limit; downscale the image."
+    )
+
+
 def _translate_decompression_bomb_error(
     exc: Image.DecompressionBombError | Image.DecompressionBombWarning,
     pixel_limit: _PixelLimit | None,
@@ -828,20 +849,23 @@ def _translate_decompression_bomb_error(
     """Translate Pillow's decompression-bomb error or warning into ImageLimitError.
 
     Pillow raises DecompressionBombError above twice its configured pixel
-    limit, regardless of whether the warning band was allowed, and emits
-    DecompressionBombWarning in the warning band or raises it when warning
-    filters treat warnings as errors. Pixel count and, for errors, hard limit
-    are parsed from Pillow's message when available, with safe fallbacks;
-    warning messages report the default limit, so the hard limit is derived
-    from the effective limit. Raw Pillow wording is replaced with the
-    package's resource-limit message. An explicit effective budget is
-    preserved rather than being replaced by the parsed hard limit.
+    limit and emits DecompressionBombWarning in the warning band between
+    that limit and twice the limit. The warning is raised as an exception
+    only when warning filters treat it as an error or through a defensive
+    escape path. Warnings use the warning-band guidance from the effective
+    limit, including --allow-large-images for default and explicit budgets
+    when Pillow's default ceiling applies; without an effective limit they
+    keep generic limit guidance. Errors retain the explicit-budget and
+    hard-threshold wording, with the pixel count and hard limit parsed from
+    Pillow's message when available and safe fallbacks otherwise. Raw
+    Pillow wording is replaced with the package's resource-limit message.
 
     Args:
         exc: Error or warning raised by Pillow.
         pixel_limit: Precomputed effective limit. Explicit budgets retain
             their source; Pillow ceilings select default or hard-threshold
-            wording.
+            wording. None selects generic wording for warnings and
+            message-derived limits for errors.
 
     Returns:
         ImageLimitError with a clear limit message.
@@ -849,14 +873,12 @@ def _translate_decompression_bomb_error(
     message = str(exc)
     size_match = _PILLOW_SIZE_PATTERN.search(message)
     pixels = int(size_match.group(1)) if size_match is not None else None
+    if isinstance(exc, Image.DecompressionBombWarning):
+        if pixel_limit is not None:
+            return _image_limit_error(pixels, pixel_limit)
+        return _generic_pillow_limit_error(pixels)
     limit_match = _PILLOW_LIMIT_PATTERN.search(message)
-    # Pillow's warning message reports its default limit, not the hard limit
-    # that appears in DecompressionBombError messages.
-    hard_limit = (
-        int(limit_match.group(1))
-        if limit_match is not None and not isinstance(exc, Image.DecompressionBombWarning)
-        else None
-    )
+    hard_limit = int(limit_match.group(1)) if limit_match is not None else None
 
     if pixel_limit is not None and pixel_limit.kind in {"max_pixels", "max_memory_mb"}:
         return _explicit_budget_hard_limit_error(pixels, pixel_limit, hard_limit)
@@ -866,15 +888,110 @@ def _translate_decompression_bomb_error(
         default_limit = pixel_limit.limit
     elif hard_limit is not None:
         default_limit = hard_limit // 2
-    elif pixels is None:
-        return ImageLimitError("Image exceeds Pillow's pixel limit; downscale the image.")
     else:
-        return ImageLimitError(
-            f"Image has {pixels} pixels, exceeding Pillow's pixel limit; downscale the image."
-        )
+        return _generic_pillow_limit_error(pixels)
     if hard_limit is None:
         hard_limit = 2 * default_limit
     return _hard_threshold_error(pixels, default_limit, hard_limit)
+
+
+def _parse_webp_dimensions(header: bytes) -> tuple[int, int] | None:
+    """Parse canvas dimensions from the leading bytes of a WebP RIFF file.
+
+    Matches the canvas layout parsed by Pillow's WebPImagePlugin._get_size
+    without importing Pillow private modules: the VP8 lossy, VP8X extended,
+    and VP8L lossless chunk headers each encode the canvas width and height.
+    Parsing the prefix lets an explicit pixel budget reject an oversized
+    WebP before Image.open creates the decoder and allocates its canvas.
+
+    Args:
+        header: Leading file bytes. At least 16 bytes identify the RIFF
+            container and chunk; VP8 and VP8X need 30 bytes and VP8L needs
+            25 bytes for the dimensions.
+
+    Returns:
+        Canvas dimensions as (width, height), or None for short or non-WebP
+        input, unknown chunks, bad signatures, or non-positive dimensions.
+    """
+    if len(header) < 16 or header[0:4] != b"RIFF" or header[8:12] != b"WEBP":
+        return None
+    chunk = header[12:16]
+    if chunk == b"VP8 ":
+        if len(header) < 30 or header[23:26] != b"\x9d\x01\x2a":
+            return None
+        width = int.from_bytes(header[26:28], "little") & 0x3FFF
+        height = int.from_bytes(header[28:30], "little") & 0x3FFF
+    elif chunk == b"VP8X":
+        if len(header) < 30:
+            return None
+        width = int.from_bytes(header[24:27], "little") + 1
+        height = int.from_bytes(header[27:30], "little") + 1
+    elif chunk == b"VP8L":
+        if len(header) < 25 or header[20] != 0x2F:
+            return None
+        bits = int.from_bytes(header[21:25], "little")
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+    else:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def _read_webp_dimensions(file_path: Path) -> tuple[int, int] | None:
+    """Read a WebP header prefix from disk and parse its canvas dimensions.
+
+    The file is opened in binary mode regardless of its extension because
+    the RIFF magic bytes decide whether the header is WebP.
+
+    Args:
+        file_path: Path to the input image.
+
+    Returns:
+        Canvas dimensions as (width, height), or None when the prefix
+        cannot be read or is not a WebP header. Unreadable files return
+        None so Image.open reports the real file error.
+    """
+    try:
+        with file_path.open("rb") as handle:
+            header = handle.read(_WEBP_HEADER_BYTES)
+    except OSError:
+        return None
+    return _parse_webp_dimensions(header)
+
+
+def _check_webp_pre_open_limit(file_path: Path, pixel_limit: _PixelLimit | None) -> None:
+    """Reject an oversized WebP from its RIFF header before Image.open.
+
+    Pillow creates its WebP decoder and allocates the canvas during
+    Image.open, before the post-open explicit size check runs. Parsing the
+    canvas dimensions from the leading RIFF bytes lets the effective budget
+    reject the file first. When Pillow's global ceiling is active and the
+    canvas exceeds twice Pillow's default limit, this check defers to
+    Image.open so Pillow raises DecompressionBombError and the existing
+    hard-limit translation applies.
+
+    Args:
+        file_path: Path to the input image.
+        pixel_limit: Effective pixel limit, or None to skip the check.
+
+    Raises:
+        ImageLimitError: If the parsed WebP canvas exceeds the effective
+            limit and is not above Pillow's hard threshold.
+    """
+    if pixel_limit is None:
+        return
+    dimensions = _read_webp_dimensions(file_path)
+    if dimensions is None:
+        return
+    pixels = dimensions[0] * dimensions[1]
+    pillow_limit = Image.MAX_IMAGE_PIXELS
+    # Pillow raises DecompressionBombError inside Image.open above twice
+    # its default limit; defer so the existing hard-limit message is kept.
+    above_pillow_hard_limit = pillow_limit is not None and pixels > 2 * pillow_limit
+    if not above_pillow_hard_limit and pixels > pixel_limit.limit:
+        raise _image_limit_error(pixels, pixel_limit)
 
 
 def _open_image_header(file_path: Path) -> Image.Image:
@@ -907,7 +1024,10 @@ def _open_analysis_image(
 ) -> tuple[Image.Image, ProfileRecord, str, tuple[int, int]] | None:
     """Open, size-check, and convert one image, retaining source metadata.
 
-    Image.open reads only the header lazily. The pixel count from image.size
+    Before Image.open, WebP canvas dimensions parsed from the RIFF header
+    are checked against the effective limit so an oversized WebP fails
+    before Pillow creates its decoder and allocates the canvas. Image.open
+    then reads only the header lazily, and the pixel count from image.size
     is checked against the effective limit before any decode, convert, or
     alpha composition. When allow_large_images accepts a warning-band image,
     decode and conversion run under the same serialized lock and
@@ -918,6 +1038,7 @@ def _open_analysis_image(
     DecompressionBombWarning are translated into ImageLimitError.
     """
     try:
+        _check_webp_pre_open_limit(file_path, pixel_limit)
         image_source = _open_image_header(file_path)
         with image_source:
             original_format = image_source.format or "UNKNOWN"
@@ -1345,9 +1466,11 @@ class ImageAnalyzer:
                 Normalized to lowercase #rrggbb in recorded outputs. Must be
                 omitted when alpha_policy='visible'.
             max_pixels: Optional maximum image width times height in pixels.
-                Checked after the header read and before decoding. Pillow's
-                pixel limit remains active and the smallest limit wins.
-                Pillow's global limit is never modified.
+                Checked after the header read and before decoding, and for
+                WebP from the RIFF header dimensions before Image.open
+                creates the decoder. Pillow's pixel limit remains active
+                and the smallest limit wins. Pillow's global limit is never
+                modified.
             max_memory_mb: Optional approximate decoded-image memory budget in
                 MiB, converted to a pixel cap at four bytes per pixel. Under
                 alpha_policy='composite', temporary full-size RGBA and alpha

@@ -28,6 +28,7 @@ from color_analysis_tool.analyzer import (
     ImageInfo,
     _effective_pixel_limit,
     _image_limit_error,
+    _parse_webp_dimensions,
     _PixelLimit,
     _translate_decompression_bomb_error,
 )
@@ -36,6 +37,10 @@ from color_analysis_tool.extractors.pixels import _apply_alpha_policy
 
 from .analyzer_support import (
     _make_two_color_image,
+    _webp_riff_header,
+    _webp_vp8_header,
+    _webp_vp8l_header,
+    _webp_vp8x_header,
 )
 from .helpers import (
     bundled_profile_bytes,
@@ -774,7 +779,7 @@ class TestDecompressionBombGuard:
         self, analyzer, tmp_path, monkeypatch, caplog
     ):
         # Warnings-as-errors raises DecompressionBombWarning as an exception;
-        # it must translate like DecompressionBombError without raw wording
+        # it must translate with warning-band guidance without raw wording
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
         path = tmp_path / "small.png"
         Image.new("RGB", (2, 2), color=(255, 0, 0)).save(path)
@@ -790,9 +795,9 @@ class TestDecompressionBombGuard:
         monkeypatch.setattr(analyzer_module, "convert_image_to_srgb", warn_on_convert)
         expected = (
             "Image has 12 pixels, exceeding the effective limit of 10 pixels "
-            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
-            "(twice its default limit). Downscale the image because Pillow rejects "
-            "images above its hard limit."
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
         )
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -1073,6 +1078,72 @@ class TestDecompressionBombGuard:
             "Image has 24 pixels, exceeding Pillow's pixel limit; downscale the image."
         )
 
+    def test_decompression_bomb_warning_translation_branches(self):
+        warning_message = (
+            "Image size (12 pixels) exceeds limit of 10 pixels, "
+            "could be decompression bomb DOS attack."
+        )
+        default_warning = _translate_decompression_bomb_error(
+            Image.DecompressionBombWarning(warning_message),
+            _PixelLimit(10, "Pillow's default pixel limit", "pillow_default"),
+        )
+        assert isinstance(default_warning, ImageLimitError)
+        assert str(default_warning) == (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
+        )
+        assert "DOS attack" not in str(default_warning)
+
+        explicit_pixels = _translate_decompression_bomb_error(
+            Image.DecompressionBombWarning(warning_message),
+            _PixelLimit(10, "--max-pixels", "max_pixels", pillow_default_limit=10),
+        )
+        assert str(explicit_pixels) == (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels (--max-pixels). "
+            "Downscale the image, or raise the --max-pixels budget and pass "
+            "--allow-large-images to accept images in Pillow's warning band up to 20 pixels "
+            "(twice the default limit)."
+        )
+
+        explicit_memory = _translate_decompression_bomb_error(
+            Image.DecompressionBombWarning(
+                "Image size (262656 pixels) exceeds limit of 524288 pixels, "
+                "could be decompression bomb DOS attack."
+            ),
+            _PixelLimit(
+                limit=262144,
+                source="--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)",
+                kind="max_memory_mb",
+                pillow_default_limit=262144,
+            ),
+        )
+        assert str(explicit_memory) == (
+            "Image has 262656 pixels, exceeding the effective limit of 262144 pixels "
+            "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
+            "Downscale the image, or raise the --max-memory-mb budget and pass "
+            "--allow-large-images to accept images in Pillow's warning band up to "
+            "524288 pixels (twice the default limit)."
+        )
+
+        generic = _translate_decompression_bomb_error(
+            Image.DecompressionBombWarning(warning_message),
+            None,
+        )
+        assert str(generic) == (
+            "Image has 12 pixels, exceeding Pillow's pixel limit; downscale the image."
+        )
+        assert "--allow-large-images" not in str(generic)
+
+        generic_without_pixels = _translate_decompression_bomb_error(
+            Image.DecompressionBombWarning("unexpected wording"),
+            None,
+        )
+        assert str(generic_without_pixels) == (
+            "Image exceeds Pillow's pixel limit; downscale the image."
+        )
+
     @pytest.mark.parametrize(
         ("pixels", "pixel_limit", "expected"),
         [
@@ -1170,6 +1241,212 @@ class TestDecompressionBombGuard:
     def test_budget_option_rejects_unknown_kind(self):
         with pytest.raises(ValueError, match="Unsupported pixel limit kind: unknown"):
             analyzer_module._budget_option("unknown")
+
+
+class TestWebPPreOpenLimit:
+    @staticmethod
+    def _save_webp(path, size, *, variant):
+        """Save a Pillow-encoded WebP variant for parser and limit tests."""
+        first = Image.new("RGB", size, color=(18, 52, 86))
+        if variant == "lossy":
+            first.save(path, format="WEBP", lossless=False)
+        elif variant == "lossless":
+            first.save(path, format="WEBP", lossless=True)
+        else:
+            second = Image.new("RGB", size, color=(200, 30, 40))
+            first.save(path, format="WEBP", save_all=True, append_images=[second])
+        return path
+
+    @pytest.mark.parametrize(
+        ("variant", "expected_chunk"),
+        [
+            ("lossy", b"VP8 "),
+            ("lossless", b"VP8L"),
+            ("animated", b"VP8X"),
+        ],
+    )
+    def test_parse_webp_dimensions_matches_pillow(self, tmp_path, variant, expected_chunk):
+        path = self._save_webp(tmp_path / f"{variant}.webp", (13, 7), variant=variant)
+        data = path.read_bytes()
+        assert data[12:16] == expected_chunk
+        with Image.open(path) as image:
+            assert _parse_webp_dimensions(data[:30]) == image.size
+        assert _parse_webp_dimensions(data[:30]) == (13, 7)
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            pytest.param(b"RIFF\x00\x00\x00\x00WEBP", id="short buffer"),
+            pytest.param(b"\x89PNG\r\n\x1a\n" + b"\x00" * 22, id="png magic"),
+            pytest.param(b"RIFF\x00\x00\x00\x00WAVE" + b"\x00" * 18, id="non-webp riff"),
+            pytest.param(_webp_riff_header(b"ABCD", b"\x00" * 10), id="unknown chunk"),
+            pytest.param(
+                _webp_vp8_header(4, 3, start_code=b"\x00\x00\x00"),
+                id="vp8 wrong start code",
+            ),
+            pytest.param(_webp_vp8_header(4, 3)[:29], id="short vp8"),
+            pytest.param(_webp_vp8x_header(4, 3)[:29], id="short vp8x"),
+            pytest.param(_webp_vp8l_header(4, 3)[:24], id="short vp8l"),
+            pytest.param(_webp_vp8l_header(4, 3, signature=0x00), id="vp8l bad signature"),
+            pytest.param(_webp_vp8_header(0, 3), id="vp8 zero width"),
+            pytest.param(_webp_vp8_header(3, 0), id="vp8 zero height"),
+        ],
+    )
+    def test_parse_webp_dimensions_rejects_malformed_headers(self, header):
+        assert _parse_webp_dimensions(header) is None
+
+    def test_webp_pre_open_rejects_over_budget_before_image_open(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        path = tmp_path / "disguised.png"
+        path.write_bytes(_webp_vp8x_header(4000, 4000))
+        open_calls = []
+
+        def record_open(*args, **kwargs):
+            open_calls.append(args)
+            raise AssertionError("Image.open must not run for an over-budget WebP")
+
+        monkeypatch.setattr(Image, "open", record_open)
+        expected = (
+            "Image has 16000000 pixels, exceeding the effective limit of 262144 pixels "
+            "(--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per pixel)). "
+            "Downscale the image or raise the --max-memory-mb budget."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path, max_memory_mb=1) is None
+        assert open_calls == []
+        assert expected in caplog.text
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_memory_mb=1, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert open_calls == []
+
+    def test_webp_warning_band_rejected_before_image_open(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        path = tmp_path / "warning.webp"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path, format="WEBP", lossless=True)
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        open_calls = []
+
+        def record_open(*args, **kwargs):
+            open_calls.append(args)
+            raise AssertionError("Image.open must not run for a rejected warning-band WebP")
+
+        monkeypatch.setattr(Image, "open", record_open)
+        expected = (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
+        )
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path) is None
+        assert open_calls == []
+        assert expected in caplog.text
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert open_calls == []
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_webp_above_hard_limit_defers_to_pillow(self, analyzer, tmp_path, monkeypatch):
+        path = tmp_path / "huge.webp"
+        Image.new("RGB", (6, 4), color=(255, 0, 0)).save(path, format="WEBP", lossless=True)
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        open_calls = []
+        real_open = Image.open
+
+        def record_open(*args, **kwargs):
+            open_calls.append(args)
+            return real_open(*args, **kwargs)
+
+        monkeypatch.setattr(Image, "open", record_open)
+        expected = (
+            "Image has 24 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
+            "(twice its default limit). Downscale the image because Pillow rejects "
+            "images above its hard limit."
+        )
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert len(open_calls) == 1
+        assert "DOS attack" not in str(excinfo.value)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_webp_explicit_budget_above_hard_limit_defers_to_pillow(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "huge.webp"
+        Image.new("RGB", (6, 4), color=(255, 0, 0)).save(path, format="WEBP", lossless=True)
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        expected = (
+            "Image has 24 pixels, exceeding the effective limit of 5 pixels (--max-pixels). "
+            "Pillow's hard limit is 20 pixels (twice its default limit). "
+            "Downscale the image or raise the --max-pixels budget; images above Pillow's "
+            "hard limit still require downscaling even if the budget is raised."
+        )
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_pixels=5, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert "DOS attack" not in str(excinfo.value)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_webp_pre_open_applies_when_pillow_ceiling_disabled(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "small.webp"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path, format="WEBP", lossless=True)
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+        open_calls = []
+
+        def record_open(*args, **kwargs):
+            open_calls.append(args)
+            raise AssertionError("Image.open must not run for an over-budget WebP")
+
+        monkeypatch.setattr(Image, "open", record_open)
+        expected = (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget."
+        )
+        with pytest.raises(ImageLimitError) as excinfo:
+            analyzer.analyze_image(path, max_pixels=10, _raise_errors=True)
+        assert str(excinfo.value) == expected
+        assert open_calls == []
+        assert Image.MAX_IMAGE_PIXELS is None
+
+    def test_allow_large_images_accepts_warning_band_webp(self, analyzer, tmp_path, monkeypatch):
+        path = tmp_path / "warning.webp"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(path, format="WEBP", lossless=True)
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        result = analyzer.analyze_image(path, allow_large_images=True)
+        assert result is not None
+        assert result.dimensions == (4, 3)
+        assert result.run_configuration.allow_large_images is True
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_truncated_webp_header_falls_through_to_image_open(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        path = tmp_path / "truncated.webp"
+        path.write_bytes(b"RIFF\x00\x00\x00\x00WEBP" + b"VP8X" + b"\x00\x00\x00\x00")
+        open_calls = []
+        real_open = Image.open
+
+        def record_open(*args, **kwargs):
+            open_calls.append(args)
+            return real_open(*args, **kwargs)
+
+        monkeypatch.setattr(Image, "open", record_open)
+        with caplog.at_level(logging.ERROR):
+            assert analyzer.analyze_image(path) is None
+        assert len(open_calls) == 1
+        assert "Error opening" in caplog.text
+        assert "effective limit" not in caplog.text
+        with pytest.raises(OSError) as excinfo:
+            analyzer.analyze_image(path, _raise_errors=True)
+        assert not isinstance(excinfo.value, ImageLimitError)
 
 
 class TestResourceBudgets:

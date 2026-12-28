@@ -28,6 +28,7 @@ from color_analysis_tool.provenance import (
 from .analyzer_support import (
     _symlink_or_skip,
     _validated_manifest,
+    _webp_vp8x_header,
 )
 from .helpers import (
     sha256_bytes,
@@ -567,9 +568,8 @@ class TestBatchResourceGuardrails:
         monkeypatch.setattr(analyzer, "analyze_image", mixed_analyze)
         expected = (
             "analysis failed: Image has 12 pixels, exceeding the effective limit of 10 pixels "
-            "(Pillow's default pixel limit). Pillow's hard limit is 20 pixels "
-            "(twice its default limit). Downscale the image because Pillow rejects "
-            "images above its hard limit."
+            "(Pillow's default pixel limit). Downscale the image, or pass --allow-large-images "
+            "to accept images in Pillow's warning band up to 20 pixels (twice the default limit)."
         )
         with caplog.at_level(logging.ERROR):
             result = analyzer.batch_process(input_dir, output_dir)
@@ -665,6 +665,32 @@ class TestBatchResourceGuardrails:
             "analysis failed: Image has 25 pixels, exceeding the effective limit of 10 pixels "
             "(--max-pixels). Downscale the image or raise the --max-pixels budget."
         )
+
+    def test_webp_pre_open_budget_failure_is_recorded_in_batch(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        huge = input_dir / "huge.webp"
+        huge.write_bytes(_webp_vp8x_header(4000, 4000))
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "small.png")
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(input_dir, output_dir, max_memory_mb=1)
+
+        expected = (
+            "analysis failed: Image has 16000000 pixels, exceeding the effective limit of "
+            "262144 pixels (--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per "
+            "pixel)). Downscale the image or raise the --max-memory-mb budget."
+        )
+        assert (result.total, result.succeeded, result.failed, result.skipped) == (
+            2,
+            1,
+            (huge,),
+            0,
+        )
+        assert result.outcomes[0].reason == expected
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["options"]["max_memory_mb"] == 1
+        assert manifest["outcomes"][0]["reason"] == expected
 
 
 class TestBatchSymlinks:
