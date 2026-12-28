@@ -40,6 +40,38 @@ def _make_two_color_image(path, top, bottom, size=10):
     return path
 
 
+def _webp_riff_header(chunk, payload):
+    """Build a minimal RIFF/WEBP container header for WebP parser tests."""
+    body = chunk + len(payload).to_bytes(4, "little") + payload
+    return b"RIFF" + (len(body) + 4).to_bytes(4, "little") + b"WEBP" + body
+
+
+def _webp_vp8_header(width, height, start_code=b"\x9d\x01\x2a"):
+    """Build a 30-byte VP8 lossy WebP canvas header for parser tests."""
+    payload = (
+        b"\x00\x00\x00"
+        + start_code
+        + (width & 0x3FFF).to_bytes(2, "little")
+        + (height & 0x3FFF).to_bytes(2, "little")
+    )
+    return _webp_riff_header(b"VP8 ", payload)
+
+
+def _webp_vp8x_header(width, height):
+    """Build a 30-byte VP8X extended WebP canvas header for parser tests."""
+    payload = (
+        b"\x00\x00\x00\x00" + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    )
+    return _webp_riff_header(b"VP8X", payload)
+
+
+def _webp_vp8l_header(width, height, signature=0x2F):
+    """Build a 25-byte VP8L lossless WebP canvas header for parser tests."""
+    bits = (width - 1) | ((height - 1) << 14)
+    payload = bytes([signature]) + bits.to_bytes(4, "little")
+    return _webp_riff_header(b"VP8L", payload)
+
+
 def _multi_color_info(n, filename="multi.png"):
     """Build a synthetic ImageInfo with n distinct colors."""
     # Encode the index across all three channels so every component

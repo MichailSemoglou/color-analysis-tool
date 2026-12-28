@@ -19,7 +19,12 @@ from color_analysis_tool import (
     color_spaces,
 )
 from color_analysis_tool.color_spaces.converter import cmyk_profile_record
-from color_analysis_tool.provenance import clean_profile_name
+from color_analysis_tool.provenance import (
+    ANALYSIS_ASSUMPTIONS,
+    ANALYSIS_LIMITATIONS,
+    analysis_assumptions,
+    clean_profile_name,
+)
 
 from .helpers import (
     bundled_profile_digest,
@@ -249,7 +254,183 @@ class TestRunConfiguration:
             "auto_palette_size": 32,
             "sort_order": "frequency",
             "truncation": None,
+            "alpha_policy": "visible",
+            "background": None,
+            "max_pixels": None,
+            "max_memory_mb": None,
+            "time_budget_seconds": None,
+            "analysis_truncation": None,
+            "allow_large_images": False,
         }
+
+    def test_valid_alpha_configurations(self):
+        default = RunConfiguration()
+        assert default.alpha_policy == "visible"
+        assert default.background is None
+        visible = RunConfiguration(alpha_policy="visible", background=None)
+        assert visible == default
+        composite = RunConfiguration(alpha_policy="composite", background="#000000")
+        assert composite.alpha_policy == "composite"
+        assert composite.background == "#000000"
+
+    def test_alpha_fields_remain_last_for_positional_construction(self):
+        config = RunConfiguration(
+            "legacy",
+            "hsv_legacy",
+            "device_naive",
+            color_spaces.DEFAULT_DISTANCE,
+            color_spaces.SRGB_VIEWING_CONDITIONS,
+            8,
+            4,
+            0,
+            2.2,
+            4096,
+            256,
+            32,
+            "hue",
+            None,
+            "composite",
+            "#000000",
+        )
+        assert config.alpha_policy == "composite"
+        assert config.background == "#000000"
+        assert config.sort_order == "hue"
+
+    def test_budget_truncation_and_large_image_fields_remain_last_for_positional_construction(self):
+        config = RunConfiguration(
+            "perceptual",
+            "oklch",
+            "icc",
+            color_spaces.DEFAULT_DISTANCE,
+            color_spaces.SRGB_VIEWING_CONDITIONS,
+            "auto",
+            None,
+            0,
+            2.2,
+            4096,
+            256,
+            32,
+            "frequency",
+            None,
+            "visible",
+            None,
+            100,
+            2,
+            5.0,
+            TruncationRecord(limit=2, original_count=3),
+            True,
+        )
+        defaults = RunConfiguration()
+        assert defaults.max_pixels is None
+        assert defaults.max_memory_mb is None
+        assert defaults.time_budget_seconds is None
+        assert defaults.analysis_truncation is None
+        assert defaults.allow_large_images is False
+        assert config.max_pixels == 100
+        assert config.max_memory_mb == 2
+        assert config.time_budget_seconds == 5.0
+        assert config.analysis_truncation == TruncationRecord(limit=2, original_count=3)
+        assert config.allow_large_images is True
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"alpha_policy": "magic"}, "alpha_policy"),
+            ({"alpha_policy": []}, "alpha_policy"),
+            ({"alpha_policy": "composite"}, "background"),
+            ({"alpha_policy": "composite", "background": 123}, "background"),
+            ({"alpha_policy": "composite", "background": "#12345g"}, "background"),
+            ({"alpha_policy": "composite", "background": "000000"}, "background"),
+            ({"alpha_policy": "composite", "background": "#fff"}, "background"),
+            ({"alpha_policy": "composite", "background": "#FFFFFF"}, "background"),
+            ({"alpha_policy": "visible", "background": "#ffffff"}, "background"),
+        ],
+    )
+    def test_invalid_alpha_configurations_raise(self, kwargs, message):
+        with pytest.raises(ValueError, match=message):
+            RunConfiguration(**kwargs)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"max_pixels": 0}, "max_pixels"),
+            ({"max_pixels": -5}, "max_pixels"),
+            ({"max_pixels": True}, "max_pixels"),
+            ({"max_pixels": 1.5}, "max_pixels"),
+            ({"max_pixels": "10"}, "max_pixels"),
+            ({"max_memory_mb": 0}, "max_memory_mb"),
+            ({"max_memory_mb": -5}, "max_memory_mb"),
+            ({"max_memory_mb": True}, "max_memory_mb"),
+            ({"max_memory_mb": 1.5}, "max_memory_mb"),
+            ({"max_memory_mb": "1"}, "max_memory_mb"),
+            ({"time_budget_seconds": 0}, "time_budget_seconds"),
+            ({"time_budget_seconds": -1.0}, "time_budget_seconds"),
+            ({"time_budget_seconds": True}, "time_budget_seconds"),
+            ({"time_budget_seconds": float("nan")}, "time_budget_seconds"),
+            ({"time_budget_seconds": float("inf")}, "time_budget_seconds"),
+            ({"time_budget_seconds": 10**400}, "time_budget_seconds"),
+            ({"time_budget_seconds": "1"}, "time_budget_seconds"),
+            ({"analysis_truncation": {"limit": 2, "original_count": 3}}, "analysis_truncation"),
+            ({"analysis_truncation": "bad"}, "analysis_truncation"),
+            ({"analysis_truncation": (2, 3)}, "analysis_truncation"),
+            ({"allow_large_images": 0}, "allow_large_images"),
+            ({"allow_large_images": 1}, "allow_large_images"),
+            ({"allow_large_images": "true"}, "allow_large_images"),
+            ({"allow_large_images": None}, "allow_large_images"),
+            ({"allow_large_images": []}, "allow_large_images"),
+        ],
+    )
+    def test_invalid_budget_and_truncation_configurations_raise(self, kwargs, message):
+        with pytest.raises(ValueError, match=message):
+            RunConfiguration(**kwargs)
+
+    def test_valid_budget_and_truncation_configuration(self):
+        truncation = TruncationRecord(limit=2, original_count=3)
+        config = RunConfiguration(
+            max_pixels=100,
+            max_memory_mb=2,
+            time_budget_seconds=5.0,
+            analysis_truncation=truncation,
+            allow_large_images=True,
+        )
+        assert config.max_pixels == 100
+        assert config.max_memory_mb == 2
+        assert config.time_budget_seconds == 5.0
+        assert config.analysis_truncation == truncation
+        assert config.allow_large_images is True
+
+    def test_composite_configuration_and_assumptions(self, analyzer, tmp_path):
+        img = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
+        path = tmp_path / "semi_red.png"
+        img.save(path)
+        info = analyzer.analyze_image(path, alpha_policy="composite", background="FFF")
+        assert info.run_configuration.alpha_policy == "composite"
+        assert info.run_configuration.background == "#ffffff"
+        assert info.run_configuration.to_dict()["alpha_policy"] == "composite"
+        assert info.run_configuration.to_dict()["background"] == "#ffffff"
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "semi_red.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["alpha_policy"] == "composite"
+        assert config["background"] == "#ffffff"
+        assert data["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert data["limitations"][1] == (
+            "Contrast ratios cover white, black, and the dominant color only. "
+            "Gradients, background images, and surrounding context are not evaluated."
+        )
+        expected_assumptions = list(analysis_assumptions("composite", "#ffffff"))
+        assert data["assumptions"] == expected_assumptions
+        assert expected_assumptions[1] == (
+            "Fully transparent pixels are excluded. Pixels with any nonzero alpha are "
+            "composited over the declared background #ffffff before palette weighting "
+            "and contrast."
+        )
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
 
     def test_explicit_options_in_json_configuration(self, analyzer, high_color_image, tmp_path):
         info = analyzer.analyze_image(
@@ -271,6 +452,47 @@ class TestRunConfiguration:
         assert config["k"] is None
         assert config["sort_order"] == "hue"
         assert config["truncation"] is None
+        assert config["alpha_policy"] == "visible"
+        assert config["background"] is None
+        assert config["max_pixels"] is None
+        assert config["max_memory_mb"] is None
+        assert config["time_budget_seconds"] is None
+        assert config["analysis_truncation"] is None
+        assert config["allow_large_images"] is False
+
+    def test_budget_and_analysis_truncation_json_matches_schema(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("color_analysis_tool.analyzer.ANALYSIS_COLOR_LIMIT", 2)
+        img = Image.new("RGB", (4, 1))
+        img.putpixel((0, 0), (255, 0, 0))
+        img.putpixel((1, 0), (0, 255, 0))
+        img.putpixel((2, 0), (0, 0, 255))
+        img.putpixel((3, 0), (0, 0, 255))
+        path = tmp_path / "three.png"
+        img.save(path)
+        info = analyzer.analyze_image(
+            path,
+            max_colors=0,
+            max_pixels=100,
+            max_memory_mb=1,
+            time_budget_seconds=60,
+            allow_large_images=True,
+        )
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "three.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["max_pixels"] == 100
+        assert config["max_memory_mb"] == 1
+        assert config["time_budget_seconds"] == 60
+        assert config["analysis_truncation"] == {"limit": 2, "original_count": 3}
+        assert config["allow_large_images"] is True
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
 
     def test_k_reflects_perceptual_clustering(self, analyzer, high_color_image):
         auto = analyzer.analyze_image(high_color_image)
@@ -292,10 +514,20 @@ class TestRunConfiguration:
         config = RunConfiguration(
             sort_order="hue",
             truncation=TruncationRecord(limit=1000, original_count=1500),
+            max_pixels=500,
+            max_memory_mb=4,
+            time_budget_seconds=12.5,
+            analysis_truncation=TruncationRecord(limit=4096, original_count=5000),
+            allow_large_images=True,
         )
         data = config.to_dict()
         assert data["sort_order"] == "hue"
         assert data["truncation"] == {"limit": 1000, "original_count": 1500}
+        assert data["max_pixels"] == 500
+        assert data["max_memory_mb"] == 4
+        assert data["time_budget_seconds"] == 12.5
+        assert data["analysis_truncation"] == {"limit": 4096, "original_count": 5000}
+        assert data["allow_large_images"] is True
 
     def test_explicit_profile_json_matches_schema(self, analyzer, red_image, tmp_path):
         profile = tmp_path / "working-srgb.icc"
@@ -359,3 +591,98 @@ class TestRunConfiguration:
     def test_profile_record_rejects_malformed_sha256(self, digest):
         with pytest.raises(ValueError, match="sha256"):
             ProfileRecord("sRGB", "explicit", digest)
+
+
+class TestSharedDisclosures:
+    def test_cap_limitations_are_specific_and_keep_contrast_contract(self):
+        assert ANALYSIS_LIMITATIONS[1] == (
+            "Contrast ratios cover white, black, and the dominant color only. "
+            "Gradients, background images, and surrounding context are not evaluated."
+        )
+        assert ANALYSIS_LIMITATIONS[3] == (
+            "Unbounded analysis (max_colors=0) enriches at most 4096 colors when an image has "
+            "more unique visible colors, keeping the most frequent; weights remain percentages "
+            "of all visible pixels. File exports truncate output to 1000 colors when an analysis "
+            "yields more. DataFrame exports are not subject to the file-export cap and can "
+            "contain up to 4096 colors."
+        )
+
+    def test_disclosure_blocks_match_json_and_tokens(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        tokens = json.loads((tmp_path / "red.png_tokens.json").read_text())
+        expected_limitations = list(ANALYSIS_LIMITATIONS)
+        expected_assumptions = list(ANALYSIS_ASSUMPTIONS)
+        assert data["limitations"] == expected_limitations
+        assert data["assumptions"] == expected_assumptions
+        assert tokens["$metadata"]["limitations"] == expected_limitations
+        assert tokens["$metadata"]["assumptions"] == expected_assumptions
+
+    @pytest.mark.skipif(pd is None, reason="pandas is not installed")
+    def test_dataframe_attrs_share_disclosure_blocks(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        frame = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert frame.attrs["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert frame.attrs["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
+
+    def test_disclosure_lists_are_fresh_copies(self, analyzer, red_image):
+        from color_analysis_tool.io.exporters import _provenance_records
+
+        info = analyzer.analyze_image(red_image)
+        first = _provenance_records(info, "frequency")
+        second = _provenance_records(info, "frequency")
+        assert first["limitations"] is not second["limitations"]
+        assert first["assumptions"] is not second["assumptions"]
+        assert first["limitations"] is not ANALYSIS_LIMITATIONS
+        assert first["assumptions"] is not ANALYSIS_ASSUMPTIONS
+
+    def test_composite_disclosure_lists_are_fresh_copies(self, analyzer, tmp_path):
+        from color_analysis_tool.io.exporters import _provenance_records
+
+        img = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
+        path = tmp_path / "semi_red.png"
+        img.save(path)
+        info = analyzer.analyze_image(path, alpha_policy="composite", background="#ffffff")
+        first = _provenance_records(info, "frequency")
+        second = _provenance_records(info, "frequency")
+        assert first["limitations"] is not second["limitations"]
+        assert first["assumptions"] is not second["assumptions"]
+        assert first["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+
+    def test_schema_v2_accepts_documents_without_new_optional_fields(
+        self, analyzer, two_color_image, tmp_path
+    ):
+        info = analyzer.analyze_image(two_color_image)
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "two_color.png_analysis.json").read_text())
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+        for field in ("limitations", "assumptions"):
+            assert field in data
+            del data[field]
+        for field in ("alpha_policy", "background"):
+            assert field in data["run_configuration"]
+            del data["run_configuration"][field]
+        for field in (
+            "max_pixels",
+            "max_memory_mb",
+            "time_budget_seconds",
+            "analysis_truncation",
+            "allow_large_images",
+        ):
+            assert field in data["run_configuration"]
+            del data["run_configuration"][field]
+        for color in data["colors"]:
+            for entry in color["wcag"].values():
+                if entry is not None:
+                    for field in ("background", "scope", "thresholds"):
+                        assert field in entry
+                        del entry[field]
+        jsonschema.validate(data, schema)
+        assert data["schema_version"] == "2.0"

@@ -149,7 +149,7 @@ def test_wheel_accepts_source_parity_and_generated_metadata(tmp_path):
         [
             "color_analysis_tool/__init__.py",
             "color_analysis_tool/cli.py",
-            "color_analysis_tool-4.1.0.dist-info/METADATA",
+            "color_analysis_tool-4.2.0.dist-info/METADATA",
         ],
     )
 

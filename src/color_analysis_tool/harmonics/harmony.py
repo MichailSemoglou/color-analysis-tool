@@ -1,4 +1,4 @@
-"""Color harmony calculations in OkLCh and the legacy HSV space."""
+"""Fixed-offset color harmony candidates in OkLCh and the legacy HSV space."""
 
 import colorsys
 
@@ -6,25 +6,31 @@ from ..color_spaces import core as color_spaces
 from ..color_spaces.converter import _validate_rgb
 from ..color_spaces.core import RGB
 
+HARMONY_ENGINE_LABELS = {
+    "oklch": "fixed-offset OkLCh hue rotation",
+    "hsv_legacy": "v1 HSV hue rotation",
+}
+
 
 class ColorHarmony:
-    """Class for calculating color harmonies."""
+    """Fixed-offset color harmony candidates for a base color."""
 
     VALID_ENGINES = {"oklch", "hsv_legacy"}
 
     @staticmethod
     def find_harmonies(base_color: RGB, engine: str = "oklch") -> dict[str, list[RGB]]:
-        """Calculate color harmonies for a given base color.
+        """Return fixed-offset harmony candidates for a base color.
 
-        Calculates complementary, analogous, triadic, and tetradic
-        color harmonies based on color theory principles.
+        Applies complementary, analogous, triadic, and tetradic hue offsets
+        in OkLCh or the legacy HSV space. Candidates are starting points, not
+        perceptual harmony guarantees.
 
         Args:
             base_color: RGB tuple of (red, green, blue) values (0-255)
-            engine: Harmony engine. 'oklch' (default) rotates hue in OkLCh
-                and maps results into the sRGB gamut with the CSS Color 4
-                algorithm, giving perceptually even hue steps.
-                'hsv_legacy' reproduces the v1 HSV hue rotation.
+            engine: Harmony engine. 'oklch' (default) applies fixed hue
+                offsets in OkLCh and maps results into the sRGB gamut with
+                the CSS Color 4 algorithm. 'hsv_legacy' reproduces the v1
+                HSV hue rotation.
 
         Returns:
             Dictionary mapping harmony type names to lists of RGB colors
@@ -42,7 +48,7 @@ class ColorHarmony:
 
     @staticmethod
     def _find_harmonies_oklch(base_color: RGB) -> dict[str, list[RGB]]:
-        """OkLCh hue rotation with CSS Color 4 gamut mapping."""
+        """Fixed-offset OkLCh hue rotation with CSS Color 4 gamut mapping."""
         lightness, chroma, hue = color_spaces.rgb_to_oklch(base_color)
 
         hue_sets: dict[str, list[float]] = {

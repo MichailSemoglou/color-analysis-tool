@@ -1,7 +1,10 @@
 """Batch outcome, manifest, and symlink tests."""
 
 import json
+import logging
+from importlib import resources
 
+import jsonschema
 import pytest
 from PIL import Image
 
@@ -16,10 +19,16 @@ from color_analysis_tool import (
 from color_analysis_tool.analyzer import (
     ImageAnalyzer,
 )
+from color_analysis_tool.provenance import (
+    ANALYSIS_ASSUMPTIONS,
+    ANALYSIS_LIMITATIONS,
+    analysis_assumptions,
+)
 
 from .analyzer_support import (
     _symlink_or_skip,
     _validated_manifest,
+    _webp_vp8x_header,
 )
 from .helpers import (
     sha256_bytes,
@@ -155,6 +164,13 @@ class TestBatchProcess:
             analyzer.batch_process(missing, output_dir, harmony_engine="magic")
         with pytest.raises(ValueError, match="cmyk_method"):
             analyzer.batch_process(missing, output_dir, cmyk_method="magic")
+        with pytest.raises(ValueError, match="alpha_policy"):
+            analyzer.batch_process(missing, output_dir, alpha_policy="magic")
+        with pytest.raises(ValueError, match="background is required"):
+            analyzer.batch_process(missing, output_dir, alpha_policy="composite")
+        with pytest.raises(ValueError, match="background is not allowed"):
+            analyzer.batch_process(missing, output_dir, background="#ffffff")
+        assert not output_dir.exists()
 
     def test_empty_directory_returns_empty_result(self, analyzer, tmp_path):
         input_dir = tmp_path / "empty"
@@ -190,7 +206,10 @@ class TestBatchOutcomeContract:
 
         assert result.manifest_path == output_dir / "batch-manifest.json"
         manifest = _validated_manifest(result.manifest_path)
+        assert manifest["schema_version"] == "1.0"
         assert manifest["software_version"] == __version__
+        assert manifest["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert manifest["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
         assert manifest["input_directory"] == str(input_dir)
         assert manifest["output_directory"] == str(output_dir)
         assert manifest["options"] == {
@@ -203,6 +222,12 @@ class TestBatchOutcomeContract:
             "cmyk_method": "device_naive",
             "input_profile": None,
             "fail_fast": False,
+            "alpha_policy": "visible",
+            "background": None,
+            "max_pixels": None,
+            "max_memory_mb": None,
+            "time_budget_seconds": None,
+            "allow_large_images": False,
         }
         assert manifest["summary"] == {"total": 2, "succeeded": 2, "failed": 0, "skipped": 0}
         assert manifest["inputs"] == ["a.png", "nested/b.png"]
@@ -334,6 +359,83 @@ class TestBatchOutcomeContract:
             },
         ]
 
+    def test_manifest_without_disclosure_lists_remains_valid(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "a.png")
+        result = analyzer.batch_process(input_dir, tmp_path / "output")
+        data = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+        for field in ("limitations", "assumptions"):
+            assert field in data
+            del data[field]
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/batch-manifest-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+        assert data["schema_version"] == "1.0"
+
+    def test_manifest_options_without_alpha_fields_remain_valid(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "a.png")
+        result = analyzer.batch_process(input_dir, tmp_path / "output")
+        data = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+        for field in ("alpha_policy", "background"):
+            assert field in data["options"]
+            del data["options"][field]
+        for field in ("max_pixels", "max_memory_mb", "time_budget_seconds", "allow_large_images"):
+            assert field in data["options"]
+            del data["options"][field]
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/batch-manifest-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+        assert data["schema_version"] == "1.0"
+
+    def test_composite_batch_manifest_and_outputs(self, analyzer, tmp_path):
+        # Semi-transparent blue over white composites to #7f7fff in outputs.
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGBA", (5, 5), color=(0, 0, 255, 128)).save(input_dir / "logo.png")
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(
+            input_dir,
+            output_dir,
+            output_format="json",
+            alpha_policy="composite",
+            background="FFF",
+        )
+
+        manifest = _validated_manifest(result.manifest_path)
+        options = manifest["options"]
+        assert options["alpha_policy"] == "composite"
+        assert options["background"] == "#ffffff"
+        assert manifest["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert manifest["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+        assert (
+            "Fully transparent pixels are excluded. Pixels with any nonzero alpha are "
+            "composited over the declared background #ffffff before palette weighting "
+            "and contrast."
+        ) in manifest["assumptions"]
+        data = json.loads((output_dir / "logo.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["alpha_policy"] == "composite"
+        assert config["background"] == "#ffffff"
+        assert data["dominant_color"] == [127, 127, 255]
+        assert data["colors"][0]["hex"] == "#7f7fff"
+        assert data["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+
     def test_no_analysis_result_has_a_failure_reason(self, analyzer, tmp_path, monkeypatch):
         input_dir = tmp_path / "input"
         input_dir.mkdir()
@@ -358,6 +460,237 @@ class TestBatchOutcomeContract:
             analyzer.batch_process(input_dir, output_dir, input_profile=profile)
 
         assert not (output_dir / "batch-manifest.json").exists()
+
+
+class TestBatchResourceGuardrails:
+    def test_warning_band_image_fails_while_other_files_process(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(input_dir / "big.png")
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "small.png")
+        output_dir = tmp_path / "output"
+
+        with caplog.at_level(logging.ERROR):
+            result = analyzer.batch_process(input_dir, output_dir)
+
+        expected = (
+            "analysis failed: Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass --allow-large-images "
+            "to accept images in Pillow's warning band up to 20 pixels (twice the default limit)."
+        )
+        assert (result.total, result.succeeded, result.failed, result.skipped) == (
+            2,
+            1,
+            (input_dir / "big.png",),
+            0,
+        )
+        assert result.outcomes[0].status == "failed"
+        assert result.outcomes[0].reason == expected
+        assert result.outcomes[1].status == "succeeded"
+        assert expected in caplog.text
+        assert "DOS attack" not in caplog.text
+        assert Image.MAX_IMAGE_PIXELS == 10
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["outcomes"][0]["status"] == "failed"
+        assert manifest["outcomes"][0]["reason"] == expected
+
+    def test_allow_large_images_accepts_warning_band_while_other_files_process(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(input_dir / "big.png")
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "small.png")
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(
+            input_dir, output_dir, output_format="json", allow_large_images=True
+        )
+
+        assert (result.total, result.succeeded, result.failed, result.skipped) == (2, 2, (), 0)
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["options"]["allow_large_images"] is True
+        data = json.loads((output_dir / "big.png_analysis.json").read_text())
+        assert data["run_configuration"]["allow_large_images"] is True
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_accepts_warning_band_tiff(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        # TIFF rechecks Pillow's global pixel limit during decode; the batch
+        # opt-in must accept it without a failed outcome or raw wording
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(input_dir / "big.tiff")
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "small.png")
+        output_dir = tmp_path / "output"
+
+        with caplog.at_level(logging.ERROR):
+            result = analyzer.batch_process(
+                input_dir, output_dir, output_format="json", allow_large_images=True
+            )
+
+        assert (result.total, result.succeeded, result.failed, result.skipped) == (2, 2, (), 0)
+        assert "DOS attack" not in caplog.text
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["options"]["allow_large_images"] is True
+        assert all(outcome["status"] == "succeeded" for outcome in manifest["outcomes"])
+        output_text = (output_dir / "big.tiff_analysis.json").read_text()
+        assert json.loads(output_text)["run_configuration"]["allow_large_images"] is True
+        assert "DOS attack" not in output_text
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_escaping_decompression_bomb_warning_is_translated_in_batch(
+        self, analyzer, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(input_dir / "a.png")
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "b.png")
+        output_dir = tmp_path / "output"
+        real_analyze = analyzer.analyze_image
+        raw_message = (
+            "Image size (12 pixels) exceeds limit of 10 pixels, "
+            "could be decompression bomb DOS attack."
+        )
+
+        def mixed_analyze(file_path, **kwargs):
+            if file_path.name == "a.png":
+                raise Image.DecompressionBombWarning(raw_message)
+            return real_analyze(file_path, **kwargs)
+
+        monkeypatch.setattr(analyzer, "analyze_image", mixed_analyze)
+        expected = (
+            "analysis failed: Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass --allow-large-images "
+            "to accept images in Pillow's warning band up to 20 pixels (twice the default limit)."
+        )
+        with caplog.at_level(logging.ERROR):
+            result = analyzer.batch_process(input_dir, output_dir)
+
+        assert (result.total, result.succeeded, result.failed, result.skipped) == (
+            2,
+            1,
+            (input_dir / "a.png",),
+            0,
+        )
+        assert result.outcomes[0].reason == expected
+        assert result.outcomes[1].status == "succeeded"
+        assert "DOS attack" not in caplog.text
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["outcomes"][0]["reason"] == expected
+        assert "DOS attack" not in result.manifest_path.read_text()
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_allow_large_images_with_tighter_pixel_budget_rejects_warning_band(
+        self, analyzer, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(input_dir / "big.png")
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(
+            input_dir, output_dir, allow_large_images=True, max_pixels=11
+        )
+
+        assert result.total == 1
+        assert result.succeeded == 0
+        assert result.failed == (input_dir / "big.png",)
+        assert result.outcomes[0].reason == (
+            "analysis failed: Image has 12 pixels, exceeding the effective limit of 11 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget."
+        )
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["options"]["allow_large_images"] is True
+        assert manifest["options"]["max_pixels"] == 11
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_time_budget_failures_do_not_abort_batch(self, analyzer, tmp_path, monkeypatch):
+        ticks = iter([0.0, 10.0, 0.0, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        for name in ("a.png", "b.png"):
+            Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / name)
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(input_dir, output_dir, time_budget_seconds=1)
+
+        assert result.total == 2
+        assert result.succeeded == 0
+        assert result.failed == (input_dir / "a.png", input_dir / "b.png")
+        assert result.skipped == 0
+        assert all(
+            outcome.status == "failed" and "exceeded the time budget" in outcome.reason
+            for outcome in result.outcomes
+        )
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["summary"] == {"total": 2, "succeeded": 0, "failed": 2, "skipped": 0}
+        assert manifest["options"]["time_budget_seconds"] == 1
+        assert manifest["options"]["allow_large_images"] is False
+
+    def test_pixel_budget_rejects_large_file_and_records_options(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (5, 5), color=(255, 0, 0)).save(input_dir / "big.png")
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "small.png")
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(
+            input_dir,
+            output_dir,
+            max_pixels=10,
+            max_memory_mb=1,
+            time_budget_seconds=60,
+        )
+
+        assert result.total == 2
+        assert result.succeeded == 1
+        assert result.failed == (input_dir / "big.png",)
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["options"]["max_pixels"] == 10
+        assert manifest["options"]["max_memory_mb"] == 1
+        assert manifest["options"]["time_budget_seconds"] == 60
+        assert manifest["options"]["allow_large_images"] is False
+        assert manifest["outcomes"][0]["status"] == "failed"
+        assert result.outcomes[0].reason == (
+            "analysis failed: Image has 25 pixels, exceeding the effective limit of 10 pixels "
+            "(--max-pixels). Downscale the image or raise the --max-pixels budget."
+        )
+
+    def test_webp_pre_open_budget_failure_is_recorded_in_batch(self, analyzer, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        huge = input_dir / "huge.webp"
+        huge.write_bytes(_webp_vp8x_header(4000, 4000))
+        Image.new("RGB", (2, 2), color=(0, 255, 0)).save(input_dir / "small.png")
+        output_dir = tmp_path / "output"
+
+        result = analyzer.batch_process(input_dir, output_dir, max_memory_mb=1)
+
+        expected = (
+            "analysis failed: Image has 16000000 pixels, exceeding the effective limit of "
+            "262144 pixels (--max-memory-mb 1 MB (derived 262144 pixels at 4 bytes per "
+            "pixel)). Downscale the image or raise the --max-memory-mb budget."
+        )
+        assert (result.total, result.succeeded, result.failed, result.skipped) == (
+            2,
+            1,
+            (huge,),
+            0,
+        )
+        assert result.outcomes[0].reason == expected
+        manifest = _validated_manifest(result.manifest_path)
+        assert manifest["options"]["max_memory_mb"] == 1
+        assert manifest["outcomes"][0]["reason"] == expected
 
 
 class TestBatchSymlinks:

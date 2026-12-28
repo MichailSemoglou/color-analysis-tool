@@ -21,6 +21,10 @@ from PIL import Image
 from color_analysis_tool import cli
 from color_analysis_tool.analyzer import ImageAnalyzer
 from color_analysis_tool.cli import main
+from color_analysis_tool.provenance import (
+    ANALYSIS_ASSUMPTIONS,
+    analysis_assumptions,
+)
 from color_analysis_tool.verification import SourceVerification
 
 from .helpers import (
@@ -49,6 +53,15 @@ def image_dir(tmp_path):
     Image.new("RGB", (5, 5), color=(0, 255, 0)).save(input_dir / "b.png")
     (input_dir / "notes.txt").write_text("not an image")
     return input_dir
+
+
+@pytest.fixture
+def semi_blue_image(tmp_path):
+    """A 5x5 RGBA image of blue at alpha 128."""
+    img = Image.new("RGBA", (5, 5), color=(0, 0, 255, 128))
+    path = tmp_path / "logo.png"
+    img.save(path)
+    return path
 
 
 def run_cli(monkeypatch, *args):
@@ -428,7 +441,14 @@ class TestEngineFlags:
         out = tmp_path / "out"
         run_cli(monkeypatch, red_image, out, "-f", "json", "--harmony-engine", "hsv_legacy")
         data = json.loads((out / "red.png_analysis.json").read_text())
+        assert data["schema_version"] == "2.0"
         assert data["colors"][0]["harmonies"]["complementary"] == [[0, 255, 255]]
+
+    def test_harmony_engine_flag_labels_txt(self, monkeypatch, red_image, tmp_path):
+        out = tmp_path / "out"
+        run_cli(monkeypatch, red_image, out, "--harmony-engine", "hsv_legacy")
+        content = (out / "red.png_analysis.txt").read_text()
+        assert "Harmony Candidates (v1 HSV hue rotation):" in content
 
     def test_invalid_harmony_engine_rejected(self, monkeypatch, red_image, tmp_path):
         with pytest.raises(SystemExit) as exc_info:
@@ -520,6 +540,7 @@ class TestEngineFlags:
         assert config["k"] is None
         assert config["sort_order"] == "hue"
         assert config["truncation"] is None
+        assert config["allow_large_images"] is False
 
     def test_invalid_cmyk_method_rejected(self, monkeypatch, red_image, tmp_path):
         with pytest.raises(SystemExit) as exc_info:
@@ -539,6 +560,320 @@ class TestEngineFlags:
         )
         assert (out / "a.png_analysis.txt").exists()
         assert (out / "b.png_analysis.txt").exists()
+
+
+# --- alpha policy flags ------------------------------------------------------
+
+
+class TestAlphaFlags:
+    def test_default_visible_policy_recorded(self, monkeypatch, red_image, tmp_path):
+        out = tmp_path / "out"
+        run_cli(monkeypatch, red_image, out, "-f", "json")
+        data = json.loads((out / "red.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["alpha_policy"] == "visible"
+        assert config["background"] is None
+        assert data["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
+
+    def test_composite_flags_recorded_and_output_composited(
+        self, monkeypatch, semi_blue_image, tmp_path
+    ):
+        out = tmp_path / "out"
+        run_cli(
+            monkeypatch,
+            semi_blue_image,
+            out,
+            "--alpha-policy",
+            "composite",
+            "--background",
+            "FFF",
+            "-f",
+            "json",
+        )
+        data = json.loads((out / "logo.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["alpha_policy"] == "composite"
+        assert config["background"] == "#ffffff"
+        assert data["dominant_color"] == [127, 127, 255]
+        assert data["colors"][0]["hex"] == "#7f7fff"
+        assert data["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+
+    def test_batch_composite_flags_recorded_in_manifest(self, monkeypatch, tmp_path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGBA", (5, 5), color=(0, 0, 255, 128)).save(input_dir / "logo.png")
+        out = tmp_path / "out"
+        run_cli(
+            monkeypatch,
+            input_dir,
+            out,
+            "--alpha-policy",
+            "composite",
+            "--background",
+            "#FFFFFF",
+            "-f",
+            "json",
+        )
+        manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/batch-manifest-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(manifest, schema)
+        options = manifest["options"]
+        assert options["alpha_policy"] == "composite"
+        assert options["background"] == "#ffffff"
+        assert manifest["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+        data = json.loads((out / "logo.png_analysis.json").read_text())
+        assert data["run_configuration"]["alpha_policy"] == "composite"
+        assert data["run_configuration"]["background"] == "#ffffff"
+        assert data["dominant_color"] == [127, 127, 255]
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (("--alpha-policy", "magic"), "invalid choice"),
+            (("--alpha-policy", "composite"), "background is required"),
+            (("--background", "#ffffff"), "background is not allowed"),
+            (("--alpha-policy", "visible", "--background", "fff"), "background is not allowed"),
+            (("--alpha-policy", "composite", "--background", "#12zz34"), "background:"),
+        ],
+    )
+    def test_invalid_alpha_options_exit_2(
+        self, monkeypatch, red_image, tmp_path, capsys, args, message
+    ):
+        out = tmp_path / "out"
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, red_image, out, *args)
+        assert exc_info.value.code == 2
+        assert message in capsys.readouterr().err
+        assert not out.exists()
+
+
+# --- resource budget flags --------------------------------------------------
+
+
+class TestBudgetFlags:
+    def test_flags_recorded_in_run_configuration(self, monkeypatch, red_image, tmp_path):
+        out = tmp_path / "out"
+        run_cli(
+            monkeypatch,
+            red_image,
+            out,
+            "--max-pixels",
+            "25",
+            "--max-memory-mb",
+            "1",
+            "--time-budget-seconds",
+            "60",
+            "-f",
+            "json",
+        )
+        data = json.loads((out / "red.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["max_pixels"] == 25
+        assert config["max_memory_mb"] == 1
+        assert config["time_budget_seconds"] == 60.0
+        assert config["analysis_truncation"] is None
+        assert config["allow_large_images"] is False
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+
+    def test_pixel_budget_rejection_exits_1(self, monkeypatch, red_image, tmp_path, caplog):
+        out = tmp_path / "out"
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli(monkeypatch, red_image, out, "--max-pixels", "24")
+        assert exc_info.value.code == 1
+        assert not out.exists()
+        assert (
+            "Image has 25 pixels, exceeding the effective limit of 24 pixels (--max-pixels). "
+            "Downscale the image or raise the --max-pixels budget."
+        ) in caplog.text
+        assert "DOS attack" not in caplog.text
+
+    def test_time_budget_failure_exits_1_with_clear_message(
+        self, monkeypatch, red_image, tmp_path, caplog
+    ):
+        ticks = iter([0.0, 10.0])
+        monkeypatch.setattr("color_analysis_tool.analyzer.time.monotonic", lambda: next(ticks))
+        out = tmp_path / "out"
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli(monkeypatch, red_image, out, "--time-budget-seconds", "1")
+        assert exc_info.value.code == 1
+        assert not out.exists()
+        assert "exceeded the time budget of 1 second" in caplog.text
+        assert "Failed to analyze image" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (("--max-pixels", "0"), "--max-pixels must be a positive integer"),
+            (("--max-pixels", "1.5"), "--max-pixels must be a positive integer"),
+            (("--max-memory-mb", "0"), "--max-memory-mb must be a positive integer"),
+            (("--max-memory-mb", "abc"), "--max-memory-mb must be a positive integer"),
+            (
+                ("--time-budget-seconds", "0"),
+                "--time-budget-seconds must be a positive finite number",
+            ),
+            (
+                ("--time-budget-seconds", "-1"),
+                "--time-budget-seconds must be a positive finite number",
+            ),
+            (
+                ("--time-budget-seconds", "nan"),
+                "--time-budget-seconds must be a positive finite number",
+            ),
+            (
+                ("--time-budget-seconds", "inf"),
+                "--time-budget-seconds must be a positive finite number",
+            ),
+            (
+                ("--time-budget-seconds", "fast"),
+                "--time-budget-seconds must be a positive finite number",
+            ),
+        ],
+    )
+    def test_invalid_budget_options_exit_2(
+        self, monkeypatch, red_image, tmp_path, capsys, args, message
+    ):
+        out = tmp_path / "out"
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, red_image, out, *args)
+        assert exc_info.value.code == 2
+        assert message in capsys.readouterr().err
+        assert not out.exists()
+
+    def test_batch_budget_flags_recorded_in_manifest(self, monkeypatch, image_dir, tmp_path):
+        out = tmp_path / "out"
+        run_cli(
+            monkeypatch,
+            image_dir,
+            out,
+            "--max-pixels",
+            "25",
+            "--max-memory-mb",
+            "1",
+            "--time-budget-seconds",
+            "60",
+            "-f",
+            "json",
+        )
+        manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/batch-manifest-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(manifest, schema)
+        options = manifest["options"]
+        assert options["max_pixels"] == 25
+        assert options["max_memory_mb"] == 1
+        assert options["time_budget_seconds"] == 60.0
+        data = json.loads((out / "a.png_analysis.json").read_text())
+        assert data["run_configuration"]["max_pixels"] == 25
+        assert data["run_configuration"]["time_budget_seconds"] == 60.0
+        assert options["allow_large_images"] is False
+
+    def test_allow_large_images_flag_controls_warning_band_images(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        image_path = tmp_path / "warning.png"
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(image_path)
+        out = tmp_path / "out"
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli(monkeypatch, image_path, out)
+        assert exc_info.value.code == 1
+        assert not out.exists()
+        assert (
+            "Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass "
+            "--allow-large-images to accept images in Pillow's warning band "
+            "up to 20 pixels (twice the default limit)."
+        ) in caplog.text
+        assert "DOS attack" not in caplog.text
+        caplog.clear()
+        run_cli(monkeypatch, image_path, out, "--allow-large-images", "-f", "json")
+        assert all(record.levelno < logging.ERROR for record in caplog.records)
+        data = json.loads((out / "warning.png_analysis.json").read_text())
+        assert data["run_configuration"]["allow_large_images"] is True
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_batch_allow_large_images_flag_controls_warning_band_images(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        Image.new("RGB", (4, 3), color=(255, 0, 0)).save(input_dir / "warning.png")
+        out = tmp_path / "out"
+        with pytest.raises(SystemExit) as exc_info:
+            run_cli(monkeypatch, input_dir, out, "-f", "json")
+        assert exc_info.value.code == 1
+        manifest_schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/batch-manifest-v1.json")
+            .read_text(encoding="utf-8")
+        )
+        manifest = json.loads((out / "batch-manifest.json").read_text(encoding="utf-8"))
+        jsonschema.validate(manifest, manifest_schema)
+        assert manifest["options"]["allow_large_images"] is False
+        outcome = manifest["outcomes"][0]
+        assert outcome["status"] == "failed"
+        assert outcome["reason"] == (
+            "analysis failed: Image has 12 pixels, exceeding the effective limit of 10 pixels "
+            "(Pillow's default pixel limit). Downscale the image, or pass --allow-large-images "
+            "to accept images in Pillow's warning band up to 20 pixels (twice the default limit)."
+        )
+        assert "DOS attack" not in outcome["reason"]
+        success_out = tmp_path / "out-allow"
+        run_cli(monkeypatch, input_dir, success_out, "--allow-large-images", "-f", "json")
+        manifest = json.loads((success_out / "batch-manifest.json").read_text(encoding="utf-8"))
+        jsonschema.validate(manifest, manifest_schema)
+        assert manifest["options"]["allow_large_images"] is True
+        assert manifest["summary"]["succeeded"] == 1
+        data = json.loads((success_out / "warning.png_analysis.json").read_text())
+        assert data["run_configuration"]["allow_large_images"] is True
+        analysis_schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, analysis_schema)
+        assert Image.MAX_IMAGE_PIXELS == 10
+
+    def test_help_text_describes_limits_and_cooperative_budget(self):
+        help_text = " ".join(cli._build_parser().format_help().split())
+        assert "0 disables palette reduction" in help_text
+        assert "analysis enriches at most 4096 colors" in help_text
+        assert "Cooperative wall-clock budget" in help_text
+        assert "Checked at phase boundaries: after open and convert" in help_text
+        assert "after visible-color counting, before and after clustering" in help_text
+        assert "cannot be interrupted mid-step" in help_text
+        assert "decompression-bomb warning band" in help_text
+        assert "up to twice that limit" in help_text
+        assert "by default those images are rejected" in help_text
+        assert "--max-pixels and --max-memory-mb budgets still apply" in help_text
 
 
 # --- source verification ----------------------------------------------------

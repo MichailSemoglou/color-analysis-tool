@@ -3,9 +3,10 @@
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .._version import __version__
+from ..provenance import ANALYSIS_LIMITATIONS, analysis_assumptions
 from .exporters import _write_texts_atomic
 
 if TYPE_CHECKING:
@@ -41,6 +42,13 @@ def write_batch_manifest(
         "input_directory": str(input_dir),
         "output_directory": str(output_dir),
         "options": options,
+        "limitations": list(ANALYSIS_LIMITATIONS),
+        "assumptions": list(
+            analysis_assumptions(
+                cast(str, options.get("alpha_policy", "visible")),
+                cast(str | None, options.get("background")),
+            )
+        ),
         "summary": {
             "total": result.total,
             "succeeded": result.succeeded,

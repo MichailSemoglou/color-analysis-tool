@@ -4,6 +4,12 @@ import pytest
 
 from color_analysis_tool.accessibility import (
     APCA_STATUS,
+    WCAG_AA_LARGE,
+    WCAG_AA_NORMAL,
+    WCAG_AAA_LARGE,
+    WCAG_AAA_NORMAL,
+    WCAG_NON_TEXT,
+    WCAG_SCOPE_NORMAL_TEXT,
     ContrastReport,
     apca_contrast,
     contrast_against,
@@ -17,6 +23,14 @@ BLACK = (0, 0, 0)
 
 
 class TestWcagContrast:
+    def test_threshold_and_scope_constants(self):
+        assert WCAG_AA_NORMAL == 4.5
+        assert WCAG_AAA_NORMAL == 7.0
+        assert WCAG_AA_LARGE == 3.0
+        assert WCAG_AAA_LARGE == 4.5
+        assert WCAG_NON_TEXT == 3.0
+        assert WCAG_SCOPE_NORMAL_TEXT == "normal_text"
+
     @pytest.mark.parametrize(
         "name,rgb1,rgb2,expected,tolerance",
         WCAG_CONTRAST_REFERENCES,

@@ -12,6 +12,7 @@ from color_analysis_tool.color_spaces import (
     rgb_to_oklch,
 )
 from color_analysis_tool.extractors.clustering import (
+    MAX_K,
     SAMPLE_CAP,
     Cluster,
     _assign_all,
@@ -59,6 +60,14 @@ class TestExactPath:
     def test_k_must_be_an_integer(self, k):
         with pytest.raises(ValueError, match="k must be at least 1"):
             extract_palette({(255, 0, 0): 1}, k=k)
+
+    def test_k_above_maximum_is_rejected(self):
+        with pytest.raises(ValueError, match=f"k must be at most {MAX_K}, got 257"):
+            extract_palette({(255, 0, 0): 1}, k=MAX_K + 1)
+
+    def test_k_at_maximum_is_accepted(self):
+        clusters = extract_palette({(255, 0, 0): 1}, k=MAX_K)
+        assert [c.rgb for c in clusters] == [(255, 0, 0)]
 
     def test_zero_count_entries_are_ignored(self):
         counts = {(255, 0, 0): 100, (0, 0, 255): 0}

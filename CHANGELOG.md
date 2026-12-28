@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-28
+
+### Added
+
+- Shared `limitations` and `assumptions` lists in analysis JSON, design-token `$metadata`, DataFrame `attrs`, and batch manifests, exposed as optional additive properties in the packaged analysis `2.0` and manifest `1.0` schemas
+- WCAG context in JSON and token contrast entries (`background`, `scope`, and `thresholds`) plus `wcag_scope`, `wcag_aa_threshold`, `wcag_aaa_threshold`, and `apca_status` DataFrame columns
+- `alpha_policy` (`visible` default or `composite`) and `background` hex color options on `ImageAnalyzer.analyze_image` and `batch_process`, with `--alpha-policy` and `--background` CLI flags; `composite` blends pixels with nonzero alpha over the declared background before palette weighting, WCAG contrast, and APCA contrast, while fully transparent pixels remain excluded in both policies
+- The effective `alpha_policy` and `background` in `RunConfiguration`, analysis JSON, design-token `$metadata`, text run configuration summaries, CSS and Tailwind headers, DataFrame `attrs`, and batch manifest options, exposed as optional additive properties in the packaged analysis `2.0` and manifest `1.0` schemas
+- `alpha_policy` and `background` DataFrame columns, bringing the tabular export to 38 columns
+- `max_pixels`, `max_memory_mb`, and `time_budget_seconds` budget options on `ImageAnalyzer.analyze_image` and `batch_process`, with `--max-pixels`, `--max-memory-mb`, and `--time-budget-seconds` CLI flags; pixel and memory caps are checked after the lazy header read and before decoding, the package never modifies `Image.MAX_IMAGE_PIXELS`, oversized images raise the exported `ImageLimitError` (or log and return `None` unless `_raise_errors=True`), and time budgets are cooperative checks at phase boundaries (after open and convert, after visible-color counting, before and after clustering, and before, during, and after color enrichment)
+- `ImageLimitError` (a subclass of `OSError`) exported from the package root and `color_analysis_tool.analyzer`, with messages that name the actual pixel count, effective limit, source of the limit, and a concrete next step without Pillow’s raw decompression-bomb wording
+- `allow_large_images` (default `False`) on `analyze_image`, `batch_process`, `RunConfiguration`, run configuration outputs, and batch manifest options, with the `--allow-large-images` CLI flag; warning-band images above Pillow’s default pixel limit are rejected by default and accepted up to twice that limit when opted in, while images above the hard threshold still fail and explicit budgets still apply
+- `analysis_truncation` in the run configuration recording the 4096-color analysis cap when `max_colors=0` faces more unique visible colors, with weights still measured against all visible pixels
+- Optional additive `max_pixels`, `max_memory_mb`, `time_budget_seconds`, `analysis_truncation`, and `allow_large_images` properties in the packaged analysis `2.0` schema, and optional additive budget and `allow_large_images` properties in the manifest `1.0` schema
+
+### Changed
+
+- Plain-text reports state the normal-text WCAG scope and thresholds (AA 4.5:1, AAA 7.0:1) on each contrast line and label harmony candidates with the fixed-offset OkLCh or v1 HSV engine
+- CSS reports include a header comment stating the normal-text WCAG scope and thresholds (AA 4.5:1, AAA 7.0:1) and noting that large-text and non-text thresholds are not evaluated
+- README feature and output documentation describes the qualified WCAG verdicts, fixed-offset harmony candidates, experimental APCA status, and shared limitations and assumptions
+- The citation abstract describes fixed-offset OkLCh harmony candidates, WCAG 2.2 normal-text contrast verdicts, and experimental APCA Lc values
+- Analysis assumptions are policy-specific: composite reports name the declared background before palette weighting and contrast, visible reports keep the raw-RGB wording, and the contrast limitation no longer lists alpha compositing as unevaluated
+- README alpha policy documentation adds the `visible` and `composite` behavior, composite CLI and Python examples, 38-column DataFrame details, and updated run configuration and output examples
+- Unbounded analysis (`max_colors=0`) enriches at most 4096 colors before per-color CMYK, OkLCh, contrast, and harmony computation, in both the perceptual and legacy extractors
+- Images in the Pillow decompression-bomb warning band are rejected by default with a clear `ImageLimitError` message that names `--allow-large-images`, including when an explicit pixel or memory budget is tighter than Pillow’s default limit or when warning filters raise `DecompressionBombWarning` as an exception; single-image analysis logs the error and returns `None`, and batch processing records a failed outcome with that reason and continues. Images above twice Pillow’s default limit always fail, and `Image.MAX_IMAGE_PIXELS` is never modified.
+- WebP canvas dimensions are parsed from the leading RIFF header bytes and checked against the effective limit before `Image.open` creates the decoder and allocates the canvas; the post-open size check remains for every format, and canvases above twice Pillow’s default limit keep Pillow’s hard-limit error path
+- `extract_palette` rejects `k` above the exported `MAX_K` (256) with `ValueError`
+- CLI `--colors` help states that `0` disables palette reduction and analysis enriches at most 4096 colors, plain-text run configuration summaries label the analysis cap as the most frequent colors, and the analysis truncation limitation distinguishes the 4096-color analysis cap, 1000-color file-export cap, and untruncated DataFrame exports of up to 4096 colors
+- README documents the budget options, the effective pixel limit and warning-band opt-in, the composite alpha peak memory overhead (also noted in CLI `--max-memory-mb` help, the analysis schema description, and `max_memory_mb` docstrings), the process-wide warning-filter caveat, the cooperative time-budget checkpoints, the 4096-color analysis cap and DataFrame export behavior, and Docker container resource limits; SECURITY.md covers the effective pixel limit, explicit budget tightening, warning-band opt-in, the process-wide warning-filter caveat, the 4096-color cap, DataFrame exports, and cooperative time-budget checkpoints
+- SECURITY.md documents the unfixed Pillow advisory CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), an integer overflow in `ImageMath` integer division and modulo on mode `I` images; the package does not use `ImageMath`, so accepted inputs do not reach the affected operators, and the `pip-audit` ignore remains until a fixed Pillow release is published
+
 ## [4.1.0] - 2026-12-20
 
 ### Added
@@ -308,7 +339,8 @@ The perceptual core release: palette extraction, harmony computation, and CMYK c
 - PEP 621 compliant packaging with `pyproject.toml`
 - Type hints throughout the codebase
 
-[Unreleased]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.4.0...v4.0.0
 [3.4.0]: https://github.com/MichailSemoglou/color-analysis-tool/compare/v3.3.0...v3.4.0

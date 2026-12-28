@@ -1,16 +1,16 @@
 """Color Analysis Tool.
 
 A Python tool for analyzing colors in images, providing detailed
-information about color distributions, perceptual harmonies, and color
-space conversions (RGB, HEX, CMYK, OKLab, OkLCh, CIELAB, and CIE XYZ).
+information about color distributions, fixed-offset harmony candidates, and
+color space conversions (RGB, HEX, CMYK, OKLab, OkLCh, CIELAB, and CIE XYZ).
 
 Features:
 - Perceptual palette extraction: deterministic k-means++ in OKLab
 - Color-managed ingestion with embedded and explicit ICC input profiles
 - Single image and batch processing capabilities
 - Dominant color detection
-- Color harmony calculations in OkLCh (complementary, analogous,
-  triadic, tetradic)
+- Fixed-offset color harmony candidates in OkLCh (complementary,
+  analogous, triadic, tetradic), with the v1 HSV engine available
 - Distance metrics: CIEDE2000 (default) and CAM16-UCS
 - WCAG 2.2 contrast ratios and experimental APCA Lc values
 - ICC-based CMYK conversion (FOGRA39)
@@ -37,6 +37,7 @@ from .analyzer import (
     ColorInfo,
     ImageAnalyzer,
     ImageInfo,
+    ImageLimitError,
     OutputChecksum,
     RunConfiguration,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "ColorConverter",
     "ColorHarmony",
     "ImageAnalyzer",
+    "ImageLimitError",
     "OutputChecksum",
     "ProfileRecord",
     "RunConfiguration",

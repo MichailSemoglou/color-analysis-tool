@@ -11,6 +11,80 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+ANALYSIS_LIMITATIONS: tuple[str, ...] = (
+    (
+        "WCAG verdicts cover normal text only: AA at 4.5:1 or above and AAA at 7.0:1 or above. "
+        "Large-text thresholds (AA 3.0:1, AAA 4.5:1) and the non-text threshold (3.0:1) are not "
+        "evaluated."
+    ),
+    (
+        "Contrast ratios cover white, black, and the dominant color only. Gradients, background "
+        "images, and surrounding context are not evaluated."
+    ),
+    (
+        "Harmony candidates are computed only for the first 50 colors after sorting. Later colors "
+        "carry no harmonies."
+    ),
+    (
+        "Unbounded analysis (max_colors=0) enriches at most 4096 colors when an image has more "
+        "unique visible colors, keeping the most frequent; weights remain percentages of all "
+        "visible pixels. File exports truncate output to 1000 colors when an analysis yields more. "
+        "DataFrame exports are not subject to the file-export cap and can contain up to 4096 "
+        "colors."
+    ),
+    (
+        "APCA Lc values follow APCA-W3 0.0.98G-4g and are experimental. They are not a WCAG "
+        "conformance criterion."
+    ),
+)
+
+ANALYSIS_ASSUMPTIONS: tuple[str, ...] = (
+    (
+        "Untagged non-CMYK images are assumed to be sRGB, and untagged CMYK images use the bundled "
+        "FOGRA39 profile. Embedded or explicit profiles are converted to sRGB."
+    ),
+    (
+        "Fully transparent pixels are excluded. Pixels with any nonzero alpha count with their "
+        "original RGB channels rather than being composited against a background."
+    ),
+    (
+        "Palette weights are percentages of visible pixels. Perceptual extraction uses "
+        "deterministic k-means++ clustering in OKLab with CIEDE2000 near-duplicate merging."
+    ),
+    (
+        "Harmony candidates use fixed hue offsets in OkLCh, or the v1 HSV engine when selected. "
+        "They are starting points, not perceptual harmony guarantees."
+    ),
+    ("WCAG ratios assume opaque sRGB colors. The dominant color is not compared against itself."),
+)
+
+
+def analysis_assumptions(
+    alpha_policy: str = "visible", background: str | None = None
+) -> tuple[str, ...]:
+    """Return the stated analysis assumptions for an alpha policy.
+
+    Args:
+        alpha_policy: Alpha handling policy, 'visible' or 'composite'.
+        background: Normalized #rrggbb background used by 'composite'.
+
+    Returns:
+        Assumption strings for the selected policy. The visible policy
+        returns the default tuple, and the composite policy replaces the
+        alpha assumption with the declared background.
+    """
+    if alpha_policy != "composite":
+        return ANALYSIS_ASSUMPTIONS
+    return (
+        ANALYSIS_ASSUMPTIONS[0],
+        (
+            "Fully transparent pixels are excluded. Pixels with any nonzero alpha are "
+            f"composited over the declared background {background} before palette weighting "
+            "and contrast."
+        ),
+        *ANALYSIS_ASSUMPTIONS[2:],
+    )
+
 
 @dataclass(frozen=True)
 class ProfileRecord:
@@ -56,10 +130,10 @@ class ProfileRecord:
 
 @dataclass(frozen=True)
 class TruncationRecord:
-    """Output truncation applied by the file exporters.
+    """Truncation applied by analysis or the file exporters.
 
     Attributes:
-        limit: Maximum number of colors written.
+        limit: Maximum number of colors kept or written.
         original_count: Number of colors before truncation.
     """
 

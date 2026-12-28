@@ -21,10 +21,24 @@ from color_analysis_tool import (
     ProfileRecord,
     __version__,
 )
+from color_analysis_tool.accessibility import (
+    APCA_STATUS,
+    WCAG_AA_NORMAL,
+    WCAG_AAA_NORMAL,
+    WCAG_SCOPE_NORMAL_TEXT,
+)
 from color_analysis_tool.analyzer import (
     ColorConverter,
     ColorInfo,
     ImageInfo,
+    RunConfiguration,
+)
+from color_analysis_tool.harmonics.harmony import HARMONY_ENGINE_LABELS
+from color_analysis_tool.provenance import (
+    ANALYSIS_ASSUMPTIONS,
+    ANALYSIS_LIMITATIONS,
+    TruncationRecord,
+    analysis_assumptions,
 )
 
 from .analyzer_support import (
@@ -103,6 +117,8 @@ class TestSaveAnalysisJson:
             data = json.loads((tmp_path / f"{image_path.name}_analysis.json").read_text())
             assert data["schema_version"] == "2.0"
             assert data["software_version"] == __version__
+            assert data["limitations"] == list(ANALYSIS_LIMITATIONS)
+            assert data["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
             validator.validate(data)
 
         monkeypatch.setattr("color_analysis_tool.io.exporters.MAX_OUTPUT_COLORS", 2)
@@ -136,12 +152,31 @@ class TestSaveAnalysisJson:
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
         color = data["colors"][0]
         on_white = color["wcag"]["on_white"]
-        assert set(on_white.keys()) == {"ratio", "aa", "aaa"}
+        assert set(on_white.keys()) == {
+            "ratio",
+            "background",
+            "scope",
+            "thresholds",
+            "aa",
+            "aaa",
+        }
         assert on_white["ratio"] == pytest.approx(4.0, abs=0.01)
+        assert on_white["background"] == "white"
+        assert on_white["scope"] == WCAG_SCOPE_NORMAL_TEXT
+        assert on_white["thresholds"] == {"aa": WCAG_AA_NORMAL, "aaa": WCAG_AAA_NORMAL}
+        assert on_white["aa"] is False
+        assert on_white["aaa"] is False
+        on_black = color["wcag"]["on_black"]
+        assert on_black["background"] == "black"
+        assert on_black["scope"] == WCAG_SCOPE_NORMAL_TEXT
+        assert on_black["aa"] is True
+        assert on_black["aaa"] is False
         # The analyzed color is the dominant color: no self-comparison
         assert color["wcag"]["vs_dominant"] is None
-        assert color["apca"]["status"] == "experimental"
+        assert color["apca"]["status"] == APCA_STATUS
         assert isinstance(color["apca"]["on_white"], float)
+        assert data["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert data["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
 
     def test_json_records_cmyk_profile(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -165,6 +200,15 @@ class TestSaveAnalysisJson:
         analyzer.save_analysis(tmp_path, info, sort_by="saturation", output_format="json")
         data = json.loads((tmp_path / "red.png_analysis.json").read_text())
         assert data["run_configuration"]["sort_order"] == "saturation"
+
+    def test_json_records_visible_alpha_policy(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "red.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["alpha_policy"] == "visible"
+        assert config["background"] is None
+        assert data["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
 
 
 class TestSaveAnalysisCss:
@@ -206,6 +250,26 @@ class TestSaveAnalysisCss:
         analyzer.save_analysis(tmp_path, info, sort_by="brightness", output_format="css")
         content = (tmp_path / "two_color.png_tokens.css").read_text()
         assert "sorted by brightness" in content
+
+    def test_css_states_wcag_scope_in_header_comment(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        content = (tmp_path / "red.png_tokens.css").read_text()
+        assert (
+            "/* WCAG ratios: normal text scope vs white/black "
+            "(AA 4.5:1, AAA 7.0:1); large text and non-text not evaluated */"
+        ) in content
+
+    def test_css_headers_record_visible_alpha_policy(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        note = "/* Alpha policy: visible (raw RGB for nonzero alpha); background: none */"
+        assert note in (tmp_path / "red.png_tokens.css").read_text()
+        assert note in (tmp_path / "red.png_tailwind.css").read_text()
+        data = json.loads((tmp_path / "red.png_tokens.json").read_text())
+        config = data["$metadata"]["run_configuration"]
+        assert config["alpha_policy"] == "visible"
+        assert config["background"] is None
 
     def test_tokens_json_is_valid(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -315,6 +379,9 @@ class TestSaveAnalysisDataframe:
         "xyz_x",
         "xyz_y",
         "xyz_z",
+        "wcag_scope",
+        "wcag_aa_threshold",
+        "wcag_aaa_threshold",
         "wcag_on_white_ratio",
         "wcag_on_white_aa",
         "wcag_on_white_aaa",
@@ -324,15 +391,18 @@ class TestSaveAnalysisDataframe:
         "wcag_vs_dominant_ratio",
         "wcag_vs_dominant_aa",
         "wcag_vs_dominant_aaa",
+        "apca_status",
         "apca_on_white",
         "apca_on_black",
+        "alpha_policy",
+        "background",
     ]
 
     def test_returns_dataframe_with_expected_shape(self, analyzer, two_color_image, tmp_path):
         info = analyzer.analyze_image(two_color_image)
         result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
         assert isinstance(result, pd.DataFrame)
-        assert result.shape == (2, 32)
+        assert result.shape == (2, 38)
 
     def test_columns_match_documented_schema(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -357,11 +427,17 @@ class TestSaveAnalysisDataframe:
         assert (row["xyz_x"], row["xyz_y"], row["xyz_z"]) == pytest.approx(
             ColorConverter.rgb_to_xyz((255, 0, 0))
         )
+        assert row["wcag_scope"] == WCAG_SCOPE_NORMAL_TEXT
+        assert row["wcag_aa_threshold"] == WCAG_AA_NORMAL
+        assert row["wcag_aaa_threshold"] == WCAG_AAA_NORMAL
         assert row["wcag_on_white_ratio"] == pytest.approx(4.0, abs=0.01)
         assert not row["wcag_on_white_aa"]
         assert not row["wcag_on_white_aaa"]
+        assert row["apca_status"] == APCA_STATUS
         assert row["apca_on_white"] == pytest.approx(color.contrast.on_white.apca_lc)
         assert pd.isna(row["wcag_vs_dominant_ratio"])
+        assert row["alpha_policy"] == "visible"
+        assert row["background"] is None
 
     def test_vs_dominant_contrast_for_non_dominant_color(self, analyzer, two_color_image, tmp_path):
         info = analyzer.analyze_image(two_color_image)
@@ -420,6 +496,16 @@ class TestSaveAnalysisDataframe:
         assert config["auto_palette_size"] == 32
         assert config["sort_order"] == "frequency"
         assert config["truncation"] is None
+        assert config["alpha_policy"] == "visible"
+        assert config["background"] is None
+        assert config["max_pixels"] is None
+        assert config["max_memory_mb"] is None
+        assert config["time_budget_seconds"] is None
+        assert config["analysis_truncation"] is None
+        assert config["allow_large_images"] is False
+        assert isinstance(info.run_configuration, RunConfiguration)
+        assert attrs["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert attrs["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
 
     def test_attrs_record_sort_override(self, analyzer, two_color_image, tmp_path):
         info = analyzer.analyze_image(two_color_image)
@@ -432,6 +518,10 @@ class TestSaveAnalysisDataframe:
         contrast_columns = [
             column for column in self.EXPECTED_COLUMNS if column.startswith(("wcag_", "apca_"))
         ]
+        assert len(contrast_columns) == 15
+        assert {"wcag_scope", "wcag_aa_threshold", "wcag_aaa_threshold", "apca_status"} <= set(
+            contrast_columns
+        )
         assert result[contrast_columns].isna().all().all()
 
     def test_returns_all_rows_beyond_file_export_cap(self, analyzer, tmp_path):
@@ -998,8 +1088,27 @@ class TestOutputLabels:
         content = (tmp_path / "red.png_analysis.txt").read_text()
         assert (
             "Run Configuration: extractor=perceptual, harmony_engine=oklch, "
-            "cmyk_method=icc, distance_metric=ciede2000, max_colors=auto, "
-            "k=none, seed=0, truncation=none"
+            "cmyk_method=icc, distance_metric=ciede2000, alpha_policy=visible, "
+            "background=none, max_colors=auto, k=none, seed=0, truncation=none, "
+            "max_pixels=none, max_memory_mb=none, time_budget_seconds=none, "
+            "analysis_truncation=none, allow_large_images=False"
+        ) in content
+
+    def test_txt_records_budgets_and_analysis_truncation(self, analyzer, red_image, tmp_path):
+        info = analyzer.analyze_image(red_image)
+        info.run_configuration = replace(
+            info.run_configuration,
+            max_pixels=100,
+            max_memory_mb=2,
+            time_budget_seconds=5.0,
+            analysis_truncation=TruncationRecord(limit=2, original_count=3),
+            allow_large_images=True,
+        )
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "red.png_analysis.txt").read_text()
+        assert (
+            "max_pixels=100, max_memory_mb=2, time_budget_seconds=5.0, "
+            "analysis_truncation=most frequent 2 of 3 colors, allow_large_images=True"
         ) in content
 
     def test_txt_records_cluster_count(self, analyzer, high_color_image, tmp_path):
@@ -1019,9 +1128,70 @@ class TestOutputLabels:
         info = analyzer.analyze_image(red_image)
         analyzer.save_analysis(tmp_path, info)
         content = (tmp_path / "red.png_analysis.txt").read_text()
-        assert "Contrast on white: 4.0:1 (AA: no, AAA: no)" in content
-        assert "Contrast on black: 5.25:1 (AA: yes, AAA: no)" in content
-        assert "APCA Lc (experimental)" in content
+        assert (
+            "Contrast on white (normal text; AA threshold 4.5:1, AAA threshold 7.0:1): "
+            "4.0:1 (AA: no, AAA: no)"
+        ) in content
+        assert (
+            "Contrast on black (normal text; AA threshold 4.5:1, AAA threshold 7.0:1): "
+            "5.25:1 (AA: yes, AAA: no)"
+        ) in content
+        assert f"APCA Lc ({APCA_STATUS}):" in content
+
+    @pytest.mark.parametrize(
+        ("engine", "label"),
+        [
+            ("oklch", "fixed-offset OkLCh hue rotation"),
+            ("hsv_legacy", "v1 HSV hue rotation"),
+        ],
+    )
+    def test_txt_labels_harmony_candidates_with_engine(
+        self, analyzer, red_image, tmp_path, engine, label
+    ):
+        info = analyzer.analyze_image(red_image, harmony_engine=engine)
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "red.png_analysis.txt").read_text()
+        assert f"  Harmony Candidates ({label}):" in content
+        assert "Color Harmonies:" not in content
+
+    def test_harmony_engine_labels_cover_supported_engines(self):
+        from color_analysis_tool.harmonics.harmony import ColorHarmony
+
+        assert set(HARMONY_ENGINE_LABELS) == ColorHarmony.VALID_ENGINES
+        assert HARMONY_ENGINE_LABELS == {
+            "oklch": "fixed-offset OkLCh hue rotation",
+            "hsv_legacy": "v1 HSV hue rotation",
+        }
+
+    def test_txt_uses_fallback_harmony_engine_label_for_hand_built_configuration(
+        self, analyzer, tmp_path
+    ):
+        rgb = (255, 0, 0)
+        color = ColorInfo(
+            rgb=rgb,
+            hex=ColorConverter.rgb_to_hex(rgb),
+            cmyk=ColorConverter.rgb_to_cmyk(*rgb),
+            weight=100.0,
+            oklch=ColorConverter.rgb_to_oklch(rgb),
+            harmonies={"complementary": [(0, 255, 255)]},
+        )
+        info = ImageInfo(
+            filename="custom.png",
+            dimensions=(5, 5),
+            format="PNG",
+            colors=[color],
+            dominant_color=rgb,
+            run_configuration=RunConfiguration(harmony_engine="custom_engine"),
+        )
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "custom.png_analysis.txt").read_text()
+        assert "  Harmony Candidates (custom_engine):" in content
+        assert "harmony_engine=custom_engine" in content
+
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "custom.png_analysis.json").read_text())
+        assert data["run_configuration"]["harmony_engine"] == "custom_engine"
+        assert data["colors"][0]["harmonies"] == {"complementary": [[0, 255, 255]]}
 
     def test_css_contains_oklch_and_contrast_properties(self, analyzer, red_image, tmp_path):
         info = analyzer.analyze_image(red_image)
@@ -1039,8 +1209,14 @@ class TestOutputLabels:
         entry = data["palette"]["color-1"]
         extensions = entry["$extensions"]["com.color-analysis-tool"]
         assert extensions["oklch"].startswith("oklch(")
-        assert extensions["wcag"]["on_white"]["ratio"] == pytest.approx(4.0, abs=0.01)
-        assert extensions["apca"]["status"] == "experimental"
+        on_white = extensions["wcag"]["on_white"]
+        assert on_white["ratio"] == pytest.approx(4.0, abs=0.01)
+        assert on_white["background"] == "white"
+        assert on_white["scope"] == WCAG_SCOPE_NORMAL_TEXT
+        assert on_white["thresholds"] == {"aa": WCAG_AA_NORMAL, "aaa": WCAG_AAA_NORMAL}
+        assert extensions["apca"]["status"] == APCA_STATUS
+        assert data["$metadata"]["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert data["$metadata"]["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
 
 
 class TestContrastFlowThroughOutputs:
@@ -1050,7 +1226,12 @@ class TestContrastFlowThroughOutputs:
         info = analyzer.analyze_image(two_color_image)
         analyzer.save_analysis(tmp_path, info)
         content = (tmp_path / "two_color.png_analysis.txt").read_text()
-        assert "Contrast vs dominant: 2.15:1" in content
+        r, g, b = info.dominant_color
+        assert (
+            f"Contrast vs dominant RGB({r}, {g}, {b}) "
+            "(normal text; AA threshold 4.5:1, AAA threshold 7.0:1): "
+            "2.15:1 (AA: no, AAA: no)"
+        ) in content
 
     def test_vs_dominant_in_json(self, analyzer, two_color_image, tmp_path):
         info = analyzer.analyze_image(two_color_image)
@@ -1058,8 +1239,35 @@ class TestContrastFlowThroughOutputs:
         colors = json.loads((tmp_path / "two_color.png_analysis.json").read_text())["colors"]
         non_dominant = next(c for c in colors if c["rgb"] != list(info.dominant_color))
         vs_dominant = non_dominant["wcag"]["vs_dominant"]
+        assert set(vs_dominant.keys()) == {
+            "ratio",
+            "background",
+            "scope",
+            "thresholds",
+            "aa",
+            "aaa",
+        }
         assert vs_dominant["ratio"] == pytest.approx(2.15, abs=0.01)
-        assert set(vs_dominant.keys()) == {"ratio", "aa", "aaa"}
+        assert vs_dominant["background"] == "dominant_color"
+        assert vs_dominant["scope"] == WCAG_SCOPE_NORMAL_TEXT
+        assert vs_dominant["thresholds"] == {"aa": WCAG_AA_NORMAL, "aaa": WCAG_AAA_NORMAL}
+
+    @pytest.mark.parametrize("dominant", [(255, 255, 255), (0, 0, 0)])
+    def test_vs_dominant_background_label_with_neutral_dominant(self, analyzer, tmp_path, dominant):
+        img = Image.new("RGB", (10, 10), color=dominant)
+        img.paste((255, 0, 0), (0, 6, 10, 10))
+        path = tmp_path / "neutral_dominant.png"
+        img.save(path)
+        info = analyzer.analyze_image(path)
+        assert info.dominant_color == dominant
+
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        colors = json.loads((tmp_path / "neutral_dominant.png_analysis.json").read_text())["colors"]
+        non_dominant = next(c for c in colors if c["rgb"] != list(dominant))
+        wcag = non_dominant["wcag"]
+        assert wcag["vs_dominant"]["background"] == "dominant_color"
+        assert wcag["on_white"]["background"] == "white"
+        assert wcag["on_black"]["background"] == "black"
 
     def test_vs_dominant_in_tokens(self, analyzer, two_color_image, tmp_path):
         info = analyzer.analyze_image(two_color_image)
@@ -1070,7 +1278,11 @@ class TestContrastFlowThroughOutputs:
             for k, t in data["palette"].items()
             if k != "color-dominant"
         ]
-        assert any(e["wcag"]["vs_dominant"] is not None for e in entries)
+        vs_dominant_entries = [
+            e["wcag"]["vs_dominant"] for e in entries if e["wcag"]["vs_dominant"] is not None
+        ]
+        assert len(vs_dominant_entries) == 1
+        assert vs_dominant_entries[0]["background"] == "dominant_color"
 
     @pytest.mark.skipif(pd is None, reason="pandas is not installed")
     def test_threshold_safe_ratio_reaches_all_outputs(self, analyzer, tmp_path):
@@ -1083,9 +1295,19 @@ class TestContrastFlowThroughOutputs:
         analyzer.save_analysis(tmp_path, info, output_format="css")
         df = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
 
-        expected = {"ratio": 4.49, "aa": False, "aaa": False}
+        expected = {
+            "ratio": 4.49,
+            "background": "white",
+            "scope": WCAG_SCOPE_NORMAL_TEXT,
+            "thresholds": {"aa": WCAG_AA_NORMAL, "aaa": WCAG_AAA_NORMAL},
+            "aa": False,
+            "aaa": False,
+        }
         txt = (tmp_path / "threshold.png_analysis.txt").read_text()
-        assert "Contrast on white: 4.49:1 (AA: no, AAA: no)" in txt
+        assert (
+            "Contrast on white (normal text; AA threshold 4.5:1, AAA threshold 7.0:1): "
+            "4.49:1 (AA: no, AAA: no)"
+        ) in txt
         data = json.loads((tmp_path / "threshold.png_analysis.json").read_text())
         assert data["colors"][0]["wcag"]["on_white"] == expected
         css = (tmp_path / "threshold.png_tokens.css").read_text()
@@ -1093,9 +1315,13 @@ class TestContrastFlowThroughOutputs:
         tokens = json.loads((tmp_path / "threshold.png_tokens.json").read_text())
         extensions = tokens["palette"]["color-1"]["$extensions"]["com.color-analysis-tool"]
         assert extensions["wcag"]["on_white"] == expected
+        assert df.loc[0, "wcag_scope"] == WCAG_SCOPE_NORMAL_TEXT
+        assert df.loc[0, "wcag_aa_threshold"] == WCAG_AA_NORMAL
+        assert df.loc[0, "wcag_aaa_threshold"] == WCAG_AAA_NORMAL
         assert df.loc[0, "wcag_on_white_ratio"] == 4.49
         assert bool(df.loc[0, "wcag_on_white_aa"]) is False
         assert bool(df.loc[0, "wcag_on_white_aaa"]) is False
+        assert df.loc[0, "apca_status"] == APCA_STATUS
 
 
 class TestContrastNoneGuard:
@@ -1113,15 +1339,167 @@ class TestContrastNoneGuard:
         data = json.loads((tmp_path / "multi.png_analysis.json").read_text())
         assert data["colors"][0]["wcag"] is None
         assert data["colors"][0]["apca"] is None
+        assert data["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert data["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
 
     def test_css_renders_without_contrast_properties(self, analyzer, tmp_path):
         analyzer.save_analysis(tmp_path, _multi_color_info(3), output_format="css")
         css = (tmp_path / "multi.png_tokens.css").read_text()
         assert "--color-1:" in css
         assert "contrast-on" not in css
+        assert (
+            "/* WCAG ratios: normal text scope vs white/black "
+            "(AA 4.5:1, AAA 7.0:1); large text and non-text not evaluated */"
+        ) in css
         tokens = json.loads((tmp_path / "multi.png_tokens.json").read_text())
         # OkLCh data survives even without a contrast report
         extensions = tokens["palette"]["color-1"]["$extensions"]["com.color-analysis-tool"]
         assert "oklch" in extensions
         assert "wcag" not in extensions
         assert "apca" not in extensions
+        assert tokens["$metadata"]["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert tokens["$metadata"]["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
+
+    @pytest.mark.skipif(pd is None, reason="pandas is not installed")
+    def test_dataframe_renders_null_contrast_columns(self, analyzer, tmp_path):
+        result = analyzer.save_analysis(tmp_path, _multi_color_info(3), output_format="dataframe")
+        contrast_columns = [
+            column for column in result.columns if column.startswith(("wcag_", "apca_"))
+        ]
+        assert len(contrast_columns) == 15
+        assert {"wcag_scope", "wcag_aa_threshold", "wcag_aaa_threshold", "apca_status"} <= set(
+            contrast_columns
+        )
+        assert result[contrast_columns].isna().all().all()
+        assert result.attrs["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert result.attrs["assumptions"] == list(ANALYSIS_ASSUMPTIONS)
+
+
+class TestCompositeAlphaOutputs:
+    """Composite alpha policy must reach every output format consistently."""
+
+    @staticmethod
+    def _semi_blue(tmp_path):
+        # 25 pixels of blue at alpha 128 composite over #ffffff to #7f7fff.
+        path = tmp_path / "semi_blue.png"
+        Image.new("RGBA", (5, 5), color=(0, 0, 255, 128)).save(path)
+        return path
+
+    def test_txt_records_composite_policy_and_values(self, analyzer, tmp_path):
+        info = analyzer.analyze_image(
+            self._semi_blue(tmp_path), alpha_policy="composite", background="FFF"
+        )
+        assert info.run_configuration.alpha_policy == "composite"
+        assert info.run_configuration.background == "#ffffff"
+        analyzer.save_analysis(tmp_path, info)
+        content = (tmp_path / "semi_blue.png_analysis.txt").read_text()
+        assert "alpha_policy=composite, background=#ffffff, max_colors=auto" in content
+        assert "Dominant Color: RGB(127, 127, 255)" in content
+        assert "  RGB: (127, 127, 255)" in content
+        assert "  HEX: #7f7fff" in content
+        assert (
+            "Contrast on white (normal text; AA threshold 4.5:1, AAA threshold 7.0:1): "
+            "3.29:1 (AA: no, AAA: no)"
+        ) in content
+        assert (
+            "Contrast on black (normal text; AA threshold 4.5:1, AAA threshold 7.0:1): "
+            "6.38:1 (AA: yes, AAA: no)"
+        ) in content
+        assert f"APCA Lc ({APCA_STATUS}): on white 60.0, on black -41.7" in content
+
+    def test_json_records_composite_policy_and_contrast(self, analyzer, tmp_path):
+        info = analyzer.analyze_image(
+            self._semi_blue(tmp_path), alpha_policy="composite", background="FFF"
+        )
+        analyzer.save_analysis(tmp_path, info, output_format="json")
+        data = json.loads((tmp_path / "semi_blue.png_analysis.json").read_text())
+        config = data["run_configuration"]
+        assert config["alpha_policy"] == "composite"
+        assert config["background"] == "#ffffff"
+        assert data["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert data["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+        assert (
+            "Fully transparent pixels are excluded. Pixels with any nonzero alpha are "
+            "composited over the declared background #ffffff before palette weighting "
+            "and contrast."
+        ) in data["assumptions"]
+        color = data["colors"][0]
+        assert color["rgb"] == [127, 127, 255]
+        assert color["hex"] == "#7f7fff"
+        assert color["weight"] == 100.0
+        on_white = color["wcag"]["on_white"]
+        assert on_white["ratio"] == pytest.approx(3.29, abs=0.01)
+        assert on_white["aa"] is False
+        assert on_white["aaa"] is False
+        on_black = color["wcag"]["on_black"]
+        assert on_black["ratio"] == pytest.approx(6.38, abs=0.01)
+        assert on_black["aa"] is True
+        assert on_black["aaa"] is False
+        assert color["apca"]["on_white"] == pytest.approx(60.0, abs=0.1)
+        assert color["apca"]["on_black"] == pytest.approx(-41.7, abs=0.1)
+        schema = json.loads(
+            resources.files("color_analysis_tool")
+            .joinpath("schemas/analysis-v2.json")
+            .read_text(encoding="utf-8")
+        )
+        jsonschema.validate(data, schema)
+
+    def test_css_and_tokens_record_composite_policy(self, analyzer, tmp_path):
+        info = analyzer.analyze_image(
+            self._semi_blue(tmp_path), alpha_policy="composite", background="FFF"
+        )
+        analyzer.save_analysis(tmp_path, info, output_format="css")
+        note = "/* Alpha policy: composite over #ffffff before weighting and contrast */"
+        css = (tmp_path / "semi_blue.png_tokens.css").read_text()
+        tailwind = (tmp_path / "semi_blue.png_tailwind.css").read_text()
+        assert note in css
+        assert note in tailwind
+        assert "--color-1: #7f7fff;  /* RGB(127, 127, 255) | 100.0% */" in css
+        assert "--color-1-contrast-on-white: 3.29;" in css
+        assert "--color-1-contrast-on-black: 6.38;" in css
+        tokens = json.loads((tmp_path / "semi_blue.png_tokens.json").read_text())
+        metadata = tokens["$metadata"]
+        assert metadata["run_configuration"]["alpha_policy"] == "composite"
+        assert metadata["run_configuration"]["background"] == "#ffffff"
+        assert metadata["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert metadata["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))
+        entry = tokens["palette"]["color-1"]
+        assert entry["$value"] == "#7f7fff"
+        extensions = entry["$extensions"]["com.color-analysis-tool"]
+        assert extensions["wcag"]["on_white"]["ratio"] == pytest.approx(3.29, abs=0.01)
+        assert extensions["wcag"]["on_white"]["aa"] is False
+        assert extensions["wcag"]["on_black"]["ratio"] == pytest.approx(6.38, abs=0.01)
+        assert extensions["wcag"]["on_black"]["aa"] is True
+        assert extensions["apca"]["on_white"] == pytest.approx(60.0, abs=0.1)
+        assert extensions["apca"]["on_black"] == pytest.approx(-41.7, abs=0.1)
+
+    @pytest.mark.skipif(pd is None, reason="pandas is not installed")
+    def test_dataframe_records_composite_policy_and_contrast(self, analyzer, tmp_path):
+        info = analyzer.analyze_image(
+            self._semi_blue(tmp_path), alpha_policy="composite", background="FFF"
+        )
+        result = analyzer.save_analysis(tmp_path, info, output_format="dataframe")
+        assert result.shape == (1, 38)
+        row = result.iloc[0]
+        assert row["hex"] == "#7f7fff"
+        assert (row["rgb_r"], row["rgb_g"], row["rgb_b"]) == (127, 127, 255)
+        assert row["weight"] == 100.0
+        assert row["wcag_on_white_ratio"] == pytest.approx(3.29, abs=0.01)
+        assert bool(row["wcag_on_white_aa"]) is False
+        assert row["wcag_on_black_ratio"] == pytest.approx(6.38, abs=0.01)
+        assert bool(row["wcag_on_black_aa"]) is True
+        assert row["apca_on_white"] == pytest.approx(60.0, abs=0.1)
+        assert row["apca_on_black"] == pytest.approx(-41.7, abs=0.1)
+        assert row["alpha_policy"] == "composite"
+        assert row["background"] == "#ffffff"
+        config = result.attrs["run_configuration"]
+        assert config["alpha_policy"] == "composite"
+        assert config["background"] == "#ffffff"
+        assert result.attrs["limitations"] == list(ANALYSIS_LIMITATIONS)
+        assert result.attrs["assumptions"] == list(analysis_assumptions("composite", "#ffffff"))

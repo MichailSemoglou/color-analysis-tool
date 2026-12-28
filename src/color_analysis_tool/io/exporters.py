@@ -22,6 +22,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .._version import __version__
+from ..accessibility import (
+    APCA_STATUS,
+    WCAG_AA_NORMAL,
+    WCAG_AAA_NORMAL,
+    WCAG_SCOPE_NORMAL_TEXT,
+    ContrastAgainst,
+    ContrastReport,
+)
 from ..color_spaces import (
     normalize_oklch,
     rgb_to_lab,
@@ -30,12 +38,17 @@ from ..color_spaces import (
     rgb_to_xyz,
 )
 from ..color_spaces.converter import ColorConverter
-from ..provenance import ProfileRecord, TruncationRecord
+from ..harmonics.harmony import HARMONY_ENGINE_LABELS
+from ..provenance import (
+    ANALYSIS_LIMITATIONS,
+    ProfileRecord,
+    TruncationRecord,
+    analysis_assumptions,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
 
-    from ..accessibility import ContrastAgainst, ContrastReport
     from ..analyzer import ColorInfo, ImageInfo, RunConfiguration
 
 logger = logging.getLogger(__name__)
@@ -71,6 +84,9 @@ _DATAFRAME_COLUMNS = (
     "xyz_x",
     "xyz_y",
     "xyz_z",
+    "wcag_scope",
+    "wcag_aa_threshold",
+    "wcag_aaa_threshold",
     "wcag_on_white_ratio",
     "wcag_on_white_aa",
     "wcag_on_white_aaa",
@@ -80,8 +96,11 @@ _DATAFRAME_COLUMNS = (
     "wcag_vs_dominant_ratio",
     "wcag_vs_dominant_aa",
     "wcag_vs_dominant_aaa",
+    "apca_status",
     "apca_on_white",
     "apca_on_black",
+    "alpha_policy",
+    "background",
 )
 
 
@@ -281,10 +300,13 @@ def _write_texts_atomic(files: list[tuple[Path, str]]) -> dict[Path, str]:
     return checksums
 
 
-def _wcag_entry(contrast: ContrastAgainst) -> dict[str, object]:
+def _wcag_entry(contrast: ContrastAgainst, background: str) -> dict[str, object]:
     """WCAG 2.2 fields of one contrast measurement as a JSON-ready dict."""
     return {
         "ratio": contrast.wcag_ratio,
+        "background": background,
+        "scope": WCAG_SCOPE_NORMAL_TEXT,
+        "thresholds": {"aa": WCAG_AA_NORMAL, "aaa": WCAG_AAA_NORMAL},
         "aa": contrast.wcag_aa,
         "aaa": contrast.wcag_aaa,
     }
@@ -293,9 +315,11 @@ def _wcag_entry(contrast: ContrastAgainst) -> dict[str, object]:
 def _wcag_json(report: ContrastReport) -> dict[str, object]:
     """WCAG 2.2 contrast report as a JSON-ready dict."""
     return {
-        "on_white": _wcag_entry(report.on_white),
-        "on_black": _wcag_entry(report.on_black),
-        "vs_dominant": (_wcag_entry(report.vs_dominant) if report.vs_dominant else None),
+        "on_white": _wcag_entry(report.on_white, "white"),
+        "on_black": _wcag_entry(report.on_black, "black"),
+        "vs_dominant": (
+            _wcag_entry(report.vs_dominant, "dominant_color") if report.vs_dominant else None
+        ),
     }
 
 
@@ -306,7 +330,7 @@ def _apca_json(report: ContrastReport) -> dict[str, object]:
     conformance criterion; the status field must travel with the values.
     """
     return {
-        "status": "experimental",
+        "status": APCA_STATUS,
         "on_white": report.on_white.apca_lc,
         "on_black": report.on_black.apca_lc,
     }
@@ -320,6 +344,9 @@ def _contrast_dataframe_fields(contrast: ContrastReport | None) -> dict[str, obj
         }
     vs_dominant = contrast.vs_dominant
     return {
+        "wcag_scope": WCAG_SCOPE_NORMAL_TEXT,
+        "wcag_aa_threshold": WCAG_AA_NORMAL,
+        "wcag_aaa_threshold": WCAG_AAA_NORMAL,
         "wcag_on_white_ratio": contrast.on_white.wcag_ratio,
         "wcag_on_white_aa": contrast.on_white.wcag_aa,
         "wcag_on_white_aaa": contrast.on_white.wcag_aaa,
@@ -329,13 +356,14 @@ def _contrast_dataframe_fields(contrast: ContrastReport | None) -> dict[str, obj
         "wcag_vs_dominant_ratio": vs_dominant.wcag_ratio if vs_dominant else None,
         "wcag_vs_dominant_aa": vs_dominant.wcag_aa if vs_dominant else None,
         "wcag_vs_dominant_aaa": vs_dominant.wcag_aaa if vs_dominant else None,
+        "apca_status": APCA_STATUS,
         "apca_on_white": contrast.on_white.apca_lc,
         "apca_on_black": contrast.on_black.apca_lc,
     }
 
 
-def _dataframe_row(color: ColorInfo) -> dict[str, object]:
-    """Build one DataFrame row from a ColorInfo entry."""
+def _dataframe_row(color: ColorInfo, configuration: RunConfiguration) -> dict[str, object]:
+    """Build one DataFrame row from a ColorInfo entry and run configuration."""
     oklab = rgb_to_oklab(color.rgb)
     oklch = color.oklch
     lab = rgb_to_lab(color.rgb)
@@ -364,6 +392,8 @@ def _dataframe_row(color: ColorInfo) -> dict[str, object]:
         "xyz_z": xyz[2],
     }
     row.update(_contrast_dataframe_fields(color.contrast))
+    row["alpha_policy"] = configuration.alpha_policy
+    row["background"] = configuration.background
     return row
 
 
@@ -379,13 +409,6 @@ def _effective_run_configuration(
     return replace(image_info.run_configuration, sort_order=sort_by, truncation=truncation)
 
 
-def _run_configuration_dict(
-    image_info: ImageInfo, sort_by: str, truncated_from: int | None
-) -> dict[str, object]:
-    """Return the run configuration as a JSON-ready dictionary."""
-    return _effective_run_configuration(image_info, sort_by, truncated_from).to_dict()
-
-
 def _run_configuration_summary(configuration: RunConfiguration) -> str:
     """Return a single-line human-readable summary of the run configuration."""
     truncation = configuration.truncation
@@ -394,25 +417,54 @@ def _run_configuration_summary(configuration: RunConfiguration) -> str:
         if truncation is not None
         else "none"
     )
+    analysis_truncation = configuration.analysis_truncation
+    analysis_truncation_text = (
+        f"most frequent {analysis_truncation.limit} of {analysis_truncation.original_count} colors"
+        if analysis_truncation is not None
+        else "none"
+    )
+    background_text = configuration.background if configuration.background is not None else "none"
     k = "none" if configuration.k is None else configuration.k
+    max_pixels = "none" if configuration.max_pixels is None else configuration.max_pixels
+    max_memory_mb = "none" if configuration.max_memory_mb is None else configuration.max_memory_mb
+    time_budget_seconds = (
+        "none" if configuration.time_budget_seconds is None else configuration.time_budget_seconds
+    )
     return (
         f"Run Configuration: extractor={configuration.extractor}, "
         f"harmony_engine={configuration.harmony_engine}, "
         f"cmyk_method={configuration.cmyk_method}, "
         f"distance_metric={configuration.distance_metric}, "
+        f"alpha_policy={configuration.alpha_policy}, background={background_text}, "
         f"max_colors={configuration.max_colors}, k={k}, "
-        f"seed={configuration.seed}, truncation={truncation_text}"
+        f"seed={configuration.seed}, truncation={truncation_text}, "
+        f"max_pixels={max_pixels}, max_memory_mb={max_memory_mb}, "
+        f"time_budget_seconds={time_budget_seconds}, "
+        f"analysis_truncation={analysis_truncation_text}, "
+        f"allow_large_images={configuration.allow_large_images}"
     )
+
+
+def _alpha_policy_note(configuration: RunConfiguration) -> str:
+    """Return the CSS header note describing the alpha policy."""
+    if configuration.alpha_policy == "visible":
+        return "visible (raw RGB for nonzero alpha); background: none"
+    return f"composite over {configuration.background} before weighting and contrast"
 
 
 def _provenance_records(
     image_info: ImageInfo, sort_by: str, truncated_from: int | None = None
 ) -> dict[str, object]:
-    """Return profile and run-configuration provenance as JSON-ready dicts."""
+    """Return profile, run configuration, limitations, and assumptions as dicts."""
+    configuration = _effective_run_configuration(image_info, sort_by, truncated_from)
     return {
         "input_profile": image_info.input_profile.to_dict(),
         "cmyk_profile": image_info.cmyk_profile.to_dict(),
-        "run_configuration": _run_configuration_dict(image_info, sort_by, truncated_from),
+        "run_configuration": configuration.to_dict(),
+        "limitations": list(ANALYSIS_LIMITATIONS),
+        "assumptions": list(
+            analysis_assumptions(configuration.alpha_policy, configuration.background)
+        ),
     }
 
 
@@ -421,9 +473,10 @@ def _analysis_dataframe(image_info: ImageInfo, sort_by: str) -> pd.DataFrame:
 
     pandas is imported lazily so the base install keeps Pillow and tqdm as
     its only runtime dependencies. Run provenance is attached to
-    DataFrame.attrs as initial metadata without adding columns to the color
-    schema. pandas does not preserve attrs across all operations, so copy
-    them explicitly when transforming a table.
+    DataFrame.attrs as initial metadata, while alpha_policy and background
+    are also emitted as columns alongside the color data. pandas does not
+    preserve attrs across all operations, so copy them explicitly when
+    transforming a table.
     """
     try:
         import pandas as pd
@@ -433,7 +486,8 @@ def _analysis_dataframe(image_info: ImageInfo, sort_by: str) -> pd.DataFrame:
             "install it with: pip install 'color-analysis-tool[pandas]'"
         ) from exc
 
-    rows = [_dataframe_row(color) for color in image_info.colors]
+    configuration = _effective_run_configuration(image_info, sort_by, None)
+    rows = [_dataframe_row(color, configuration) for color in image_info.colors]
     frame = pd.DataFrame(rows, columns=list(_DATAFRAME_COLUMNS))
     frame.attrs.update(
         {
@@ -477,10 +531,11 @@ def save_analysis(
             stylesheet, a W3C Design Token JSON file, and a Tailwind CSS v4
             @theme file. 'dataframe' returns a pandas DataFrame with one row
             per color, flattened RGB, CMYK, OKLab, OkLCh, CIELAB, CIE XYZ,
-            WCAG 2.2, and APCA columns, with profile and run-configuration
-            provenance in DataFrame.attrs; pandas does not preserve attrs
-            across all operations, so copy them explicitly when transforming
-            a table; the installed pandas package is required.
+            WCAG 2.2, and APCA columns, with profile, run-configuration,
+            limitation, and assumption provenance in DataFrame.attrs; pandas
+            does not preserve attrs across all operations, so copy them
+            explicitly when transforming a table; the installed pandas
+            package is required.
         input_base: Base input directory used to mirror subdirectory
             structure inside output_dir for batch processing.
         file_path: Original file path; used with input_base to compute
@@ -562,6 +617,9 @@ def _save_txt(
     """
     cmyk_profile = _profile_label(image_info.cmyk_profile)
     configuration = _effective_run_configuration(image_info, sort_by, truncated_from)
+    contrast_scope = (
+        f"normal text; AA threshold {WCAG_AA_NORMAL}:1, AAA threshold {WCAG_AAA_NORMAL}:1"
+    )
     lines = [
         f"Image Analysis for {_sanitize_display_name(image_info.filename)}",
         f"Dimensions: {image_info.dimensions[0]}x{image_info.dimensions[1]}",
@@ -593,30 +651,34 @@ def _save_txt(
             on_white = color.contrast.on_white
             on_black = color.contrast.on_black
             lines.append(
-                f"  Contrast on white: {on_white.wcag_ratio}:1 "
+                f"  Contrast on white ({contrast_scope}): {on_white.wcag_ratio}:1 "
                 f"(AA: {'yes' if on_white.wcag_aa else 'no'}, "
                 f"AAA: {'yes' if on_white.wcag_aaa else 'no'})"
             )
             lines.append(
-                f"  Contrast on black: {on_black.wcag_ratio}:1 "
+                f"  Contrast on black ({contrast_scope}): {on_black.wcag_ratio}:1 "
                 f"(AA: {'yes' if on_black.wcag_aa else 'no'}, "
                 f"AAA: {'yes' if on_black.wcag_aaa else 'no'})"
             )
             if color.contrast.vs_dominant:
                 vs_dom = color.contrast.vs_dominant
+                r, g, b = vs_dom.background
                 lines.append(
-                    f"  Contrast vs dominant: {vs_dom.wcag_ratio}:1 "
-                    f"(AA: {'yes' if vs_dom.wcag_aa else 'no'}, "
+                    f"  Contrast vs dominant RGB({r}, {g}, {b}) ({contrast_scope}): "
+                    f"{vs_dom.wcag_ratio}:1 (AA: {'yes' if vs_dom.wcag_aa else 'no'}, "
                     f"AAA: {'yes' if vs_dom.wcag_aaa else 'no'})"
                 )
             lines.append(
-                f"  APCA Lc (experimental): on white {on_white.apca_lc}, "
+                f"  APCA Lc ({APCA_STATUS}): on white {on_white.apca_lc}, "
                 f"on black {on_black.apca_lc}"
             )
 
         if color.harmonies:
             lines.append("")
-            lines.append("  Color Harmonies:")
+            harmony_label = HARMONY_ENGINE_LABELS.get(
+                configuration.harmony_engine, configuration.harmony_engine
+            )
+            lines.append(f"  Harmony Candidates ({harmony_label}):")
             for harmony_type, harmony_colors in color.harmonies.items():
                 lines.append(f"    {harmony_type.capitalize()}:")
                 for harmony_color in harmony_colors:
@@ -693,17 +755,25 @@ def _save_css(
     stem = _safe_output_stem(image_info.filename)
     colors = image_info.colors
     input_profile = _profile_label(image_info.input_profile)
+    alpha_note = _alpha_policy_note(
+        _effective_run_configuration(image_info, sort_by, truncated_from)
+    )
 
     # --- CSS custom properties -----------------------------------------
     css_lines = [
         f"/* Color palette extracted from {stem} by Image Color Analysis Tool */",
         f"/* {len(colors)} colors, sorted by {sort_by} */",
         f"/* Input profile: {input_profile} */",
+        f"/* Alpha policy: {alpha_note} */",
     ]
     if truncated_from:
         css_lines.append(
             f"/* Note: truncated to the first {MAX_OUTPUT_COLORS} of {truncated_from} colors */"
         )
+    css_lines.append(
+        "/* WCAG ratios: normal text scope vs white/black "
+        "(AA 4.5:1, AAA 7.0:1); large text and non-text not evaluated */"
+    )
     css_lines.append(":root {")
     for idx, color in enumerate(colors, 1):
         r, g, b = color.rgb
@@ -774,6 +844,7 @@ def _save_css(
         f"/* Tailwind CSS v4 palette - extracted from {stem} */",
         f'/* Import after your tailwindcss import: @import "./{stem}_tailwind.css"; */',
         f"/* Input profile: {input_profile} */",
+        f"/* Alpha policy: {alpha_note} */",
     ]
     if truncated_from:
         tw_lines.append(
