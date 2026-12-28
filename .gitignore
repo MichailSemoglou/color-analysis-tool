@@ -205,3 +205,6 @@ new/
 ROADMAP.md
 20260902_INNOVATION_REVIEW.md
 papers/
+
+# Generated modernize runtime
+.github/modernize/.runtime/
